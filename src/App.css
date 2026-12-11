@@ -115,6 +115,7 @@
 .toolbar {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 12px;
   margin-top: 12px;
   padding: 14px;
@@ -169,6 +170,85 @@
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.souvenir-search {
+  display: grid;
+  grid-template-columns: minmax(90px, auto) minmax(240px, 430px);
+  align-items: center;
+  justify-content: end;
+  gap: 10px;
+  margin: 0 0 18px;
+}
+
+.souvenir-search > label {
+  color: #d6c9ac;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+
+.points-section {
+  margin: 14px 0 17px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: rgba(25, 21, 33, .78);
+}
+
+.points-section-summary {
+  display: grid;
+  grid-template-columns: 1fr auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.points-section-summary::-webkit-details-marker {
+  display: none;
+}
+
+.points-section-summary > span:first-child {
+  display: grid;
+  gap: 5px;
+}
+
+.points-section-summary strong {
+  color: var(--heading);
+  font-family: var(--serif);
+  font-size: 21px;
+  font-weight: 600;
+}
+
+.points-section-summary-values {
+  color: var(--gold);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.points-section-chevron {
+  color: var(--muted);
+  font-size: 18px;
+  transition: transform .16s ease;
+}
+
+.points-section[open] .points-section-chevron {
+  transform: rotate(180deg);
+}
+
+.points-section-content {
+  display: grid;
+  gap: 14px;
+  padding: 0 14px 14px;
+}
+
+.points-section-content > .account-panel,
+.points-section-content > .point-history,
+.points-section-content > .progress-planner {
+  margin: 0;
 }
 
 .account-panel {
@@ -521,6 +601,137 @@
   margin: -4px 0 0;
 }
 
+.point-history {
+  display: grid;
+  gap: 11px;
+  margin: 14px 0 17px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: rgba(25, 21, 33, .78);
+}
+
+.point-history-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.point-history-heading h2 {
+  margin: 5px 0 0;
+  color: var(--heading);
+  font-family: var(--serif);
+  font-size: 21px;
+  font-weight: 600;
+}
+
+.point-history-heading > span {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.point-history-empty {
+  margin: 0;
+  padding: 18px;
+  border: 1px dashed #504656;
+  border-radius: 3px;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.point-history-table-wrap {
+  overflow-x: auto;
+  border: 1px solid rgba(166, 152, 177, .14);
+  border-radius: 3px;
+}
+
+.point-history-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10px;
+  text-align: left;
+}
+
+.point-history-table th,
+.point-history-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid rgba(166, 152, 177, .12);
+  white-space: nowrap;
+}
+
+.point-history-table thead th {
+  background: rgba(16, 14, 22, .55);
+  color: #c4bdcb;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.point-history-table tbody th {
+  color: #d6c9ac;
+  font-weight: 700;
+}
+
+.transaction-action-label {
+  display: block;
+  margin-bottom: 3px;
+  color: #807888;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.point-history-table td {
+  color: #aaa2b1;
+  font-variant-numeric: tabular-nums;
+}
+
+.point-history-table .points-added {
+  color: #b4cb9a;
+}
+
+.point-history-table .points-used {
+  color: #d29a91;
+}
+
+.point-history-table tbody tr.is-reversed {
+  opacity: .68;
+}
+
+.transaction-status {
+  display: inline-flex;
+  padding: 2px 6px;
+  border: 1px solid rgba(117, 142, 83, .42);
+  border-radius: 2px;
+  color: #b4cb9a;
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.transaction-status.is-reversed {
+  border-color: #554b60;
+  color: #918999;
+}
+
+.reverse-button {
+  min-height: 28px;
+  padding: 0 9px;
+  font-size: 9px;
+}
+
+.point-history-note {
+  margin: 0;
+  color: #8d8595;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
 .hero-filter-section {
   margin: 14px 0 17px;
   padding: 14px;
@@ -603,6 +814,16 @@
   box-shadow: inset 0 0 0 1px rgba(217, 182, 111, .14);
 }
 
+.hero-filter-card.has-all-exclusives {
+  border-color: #86a66f;
+  background: rgba(117, 142, 83, .14);
+  box-shadow: inset 0 0 0 1px rgba(169, 196, 142, .16);
+}
+
+.hero-filter-card.has-all-exclusives .hero-card-portrait {
+  border-color: #86a66f;
+}
+
 .hero-card-portrait {
   width: 48px;
   height: 48px;
@@ -664,6 +885,14 @@
 
 .hero-lock-state.is-unlocked {
   color: #a9c48e;
+}
+
+.hero-exclusive-complete {
+  color: #bad299;
+  font-size: 7px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  text-transform: uppercase;
 }
 
 .hero-unlock-toggle {
@@ -1206,6 +1435,13 @@
   line-height: 1.4;
 }
 
+.collected-at {
+  margin: -2px 0 10px;
+  color: #91a981;
+  font-size: 9px;
+  line-height: 1.4;
+}
+
 .card-footer {
   display: flex;
   align-items: center;
@@ -1380,12 +1616,49 @@
     padding: 11px;
   }
 
+  .souvenir-search {
+    grid-template-columns: 1fr;
+    justify-content: stretch;
+    gap: 6px;
+  }
+
   .hero-filter-section {
     padding: 11px;
   }
 
   .account-panel {
     padding: 11px;
+  }
+
+  .points-section {
+    margin: 14px 0 17px;
+  }
+
+  .points-section-summary {
+    grid-template-columns: 1fr auto;
+    padding: 11px;
+  }
+
+  .points-section-summary-values {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .points-section-chevron {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .points-section-content {
+    padding: 0 11px 11px;
+  }
+
+  .point-history {
+    padding: 11px;
+  }
+
+  .point-history-table {
+    min-width: 690px;
   }
 
   .account-panel-heading {

@@ -17,6 +17,22 @@ export type Account = {
   averageMatchMinutes: number
 }
 
+export type PointTransaction = {
+  id: number
+  createdAt: string
+  actionType: 'points_added' | 'manual_adjustment' | 'upgrade' | 'hero_unlock' | 'reversal'
+  pointsDelta: number
+  balanceAfter: number
+  description: string
+  effectType: 'points' | 'account' | 'upgrade' | 'hero'
+  effectId: string
+  effectBefore: Record<string, unknown>
+  effectAfter: Record<string, unknown>
+  reversed: boolean
+  reversible: boolean
+  reversalOfId: number | null
+}
+
 export type HeroAssignment = {
   id: string
   name: string
@@ -32,6 +48,7 @@ export type Souvenir = {
   primaryCategory: string
   description: string
   completed: boolean
+  collectedAt: string | null
   iconUrl: string
   poolType: string
   tags: string[]

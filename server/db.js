@@ -18,6 +18,7 @@ export function createDatabase(filename) {
       category TEXT NOT NULL DEFAULT '',
       description TEXT NOT NULL DEFAULT '',
       completed INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)),
+      collected_at TEXT,
       source_data TEXT NOT NULL DEFAULT '{}',
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
@@ -25,6 +26,9 @@ export function createDatabase(filename) {
   const souvenirColumns = new Set(db.pragma('table_info(souvenirs)').map((column) => column.name))
   if (!souvenirColumns.has('source_data')) {
     db.exec("ALTER TABLE souvenirs ADD COLUMN source_data TEXT NOT NULL DEFAULT '{}'")
+  }
+  if (!souvenirColumns.has('collected_at')) {
+    db.exec('ALTER TABLE souvenirs ADD COLUMN collected_at TEXT')
   }
   db.exec(`
     CREATE TABLE IF NOT EXISTS heroes (
@@ -41,6 +45,23 @@ export function createDatabase(filename) {
       PRIMARY KEY (souvenir_id, hero_id, role)
     );
     CREATE INDEX IF NOT EXISTS souvenir_heroes_by_hero ON souvenir_heroes(hero_id);
+    CREATE TABLE IF NOT EXISTS account_point_transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+      action_type TEXT NOT NULL,
+      points_delta INTEGER NOT NULL,
+      balance_after INTEGER NOT NULL,
+      description TEXT NOT NULL,
+      effect_type TEXT NOT NULL,
+      effect_id TEXT NOT NULL DEFAULT '',
+      effect_before TEXT NOT NULL,
+      effect_after TEXT NOT NULL,
+      reversed INTEGER NOT NULL DEFAULT 0 CHECK (reversed IN (0, 1)),
+      reversible INTEGER NOT NULL DEFAULT 1 CHECK (reversible IN (0, 1)),
+      reversal_of_id INTEGER REFERENCES account_point_transactions(id)
+    );
+    CREATE INDEX IF NOT EXISTS account_point_transactions_created
+      ON account_point_transactions(created_at DESC, id DESC);
   `)
   const heroColumns = new Set(db.pragma('table_info(heroes)').map((column) => column.name))
   if (!heroColumns.has('icon_url')) {
@@ -87,18 +108,19 @@ export function createDatabase(filename) {
       primaryCategory: row.category,
       description: row.description,
       completed: Boolean(row.completed),
+      collectedAt: row.collected_at || null,
       iconUrl: typeof sourceData.iconUrl === 'string' ? sourceData.iconUrl : '',
       poolType: typeof sourceData.poolType === 'string' ? sourceData.poolType : '',
       tags: Array.isArray(sourceData.tags) ? sourceData.tags : [],
     }
   }
   const selectAll = db.prepare(`
-    SELECT id, name, category, description, completed, source_data
+    SELECT id, name, category, description, completed, collected_at, source_data
     FROM souvenirs
     ORDER BY name COLLATE NOCASE, id
   `)
   const selectOne = db.prepare(`
-    SELECT id, name, category, description, completed, source_data
+    SELECT id, name, category, description, completed, collected_at, source_data
     FROM souvenirs
     WHERE id = ?
   `)
@@ -140,6 +162,60 @@ export function createDatabase(filename) {
     UPDATE account_state
     SET level = level + 1, points = points - ?, next_upgrade_cost = ?
     WHERE id = 1
+  `)
+  const insertPointTransaction = db.prepare(`
+    INSERT INTO account_point_transactions (
+      action_type,
+      points_delta,
+      balance_after,
+      description,
+      effect_type,
+      effect_id,
+      effect_before,
+      effect_after,
+      reversible,
+      reversal_of_id
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `)
+  const selectPointTransaction = db.prepare(`
+    SELECT
+      id,
+      created_at AS createdAt,
+      action_type AS actionType,
+      points_delta AS pointsDelta,
+      balance_after AS balanceAfter,
+      description,
+      effect_type AS effectType,
+      effect_id AS effectId,
+      effect_before AS effectBefore,
+      effect_after AS effectAfter,
+      reversed,
+      reversible,
+      reversal_of_id AS reversalOfId
+    FROM account_point_transactions
+    WHERE id = ?
+  `)
+  const markPointTransactionReversed = db.prepare(`
+    UPDATE account_point_transactions SET reversed = 1 WHERE id = ?
+  `)
+  const selectPointTransactions = db.prepare(`
+    SELECT
+      id,
+      created_at AS createdAt,
+      action_type AS actionType,
+      points_delta AS pointsDelta,
+      balance_after AS balanceAfter,
+      description,
+      effect_type AS effectType,
+      effect_id AS effectId,
+      effect_before AS effectBefore,
+      effect_after AS effectAfter,
+      reversed,
+      reversible,
+      reversal_of_id AS reversalOfId
+    FROM account_point_transactions
+    ORDER BY created_at DESC, id DESC
   `)
   const existingItem = db.prepare('SELECT 1 FROM souvenirs WHERE id = ?')
   const saveItem = db.prepare(`
@@ -193,6 +269,113 @@ export function createDatabase(filename) {
     return { created, updated }
   }
 
+  function accountEffect(account) {
+    return {
+      level: account.level,
+      points: account.points,
+      nextUpgradeCost: account.nextUpgradeCost,
+    }
+  }
+
+  function readPointTransaction(row) {
+    if (!row) return null
+    return {
+      ...row,
+      reversed: Boolean(row.reversed),
+      reversible: Boolean(row.reversible),
+      effectBefore: JSON.parse(row.effectBefore),
+      effectAfter: JSON.parse(row.effectAfter),
+    }
+  }
+
+  function recordPointTransaction({
+    actionType,
+    pointsDelta,
+    balanceAfter,
+    description,
+    effectType,
+    effectId = '',
+    effectBefore,
+    effectAfter,
+    reversible = true,
+    reversalOfId = null,
+  }) {
+    const result = insertPointTransaction.run(
+      actionType,
+      pointsDelta,
+      balanceAfter,
+      description,
+      effectType,
+      effectId,
+      JSON.stringify(effectBefore),
+      JSON.stringify(effectAfter),
+      Number(reversible),
+      reversalOfId,
+    )
+    return readPointTransaction(selectPointTransaction.get(result.lastInsertRowid))
+  }
+
+  function listPointTransactions() {
+    return selectPointTransactions.all().map(readPointTransaction)
+  }
+
+  function reversePointTransaction(id) {
+    return db.transaction((transactionId) => {
+      const transaction = readPointTransaction(selectPointTransaction.get(transactionId))
+      if (!transaction) return { status: 'not_found' }
+      if (transaction.reversed) return { status: 'already_reversed' }
+      if (!transaction.reversible) return { status: 'not_reversible' }
+
+      const currentAccount = selectAccount.get()
+      const currentEffect = accountEffect(getAccount())
+      let effectMatches = false
+      if (transaction.effectType === 'points') {
+        effectMatches = currentAccount.points === transaction.effectAfter.points
+      } else if (transaction.effectType === 'account' || transaction.effectType === 'upgrade') {
+        effectMatches = JSON.stringify(currentEffect) === JSON.stringify(transaction.effectAfter)
+      } else if (transaction.effectType === 'hero') {
+        const hero = selectHero.get(transaction.effectId)
+        effectMatches = Boolean(hero) &&
+          hero.unlocked === Number(transaction.effectAfter.unlocked)
+      }
+      if (!effectMatches) return { status: 'state_changed' }
+
+      const reversedPoints = -transaction.pointsDelta
+      const updatedPoints = currentAccount.points + reversedPoints
+      if (!Number.isSafeInteger(updatedPoints) || updatedPoints < 0) {
+        return { status: 'insufficient_points', availablePoints: currentAccount.points }
+      }
+
+      if (transaction.effectType === 'account' || transaction.effectType === 'upgrade') {
+        saveAccountSettings.run(
+          transaction.effectBefore.level,
+          transaction.effectBefore.points,
+          transaction.effectBefore.nextUpgradeCost,
+        )
+      } else if (transaction.effectType === 'hero') {
+        saveHeroUnlock.run(Number(transaction.effectBefore.unlocked), transaction.effectId)
+        saveAccountPoints.run(updatedPoints)
+      } else {
+        saveAccountPoints.run(updatedPoints)
+      }
+
+      markPointTransactionReversed.run(transactionId)
+      recordPointTransaction({
+        actionType: 'reversal',
+        pointsDelta: reversedPoints,
+        balanceAfter: updatedPoints,
+        description: `Reversed: ${transaction.description}`,
+        effectType: transaction.effectType,
+        effectId: transaction.effectId,
+        effectBefore: transaction.effectAfter,
+        effectAfter: transaction.effectBefore,
+        reversible: false,
+        reversalOfId: transactionId,
+      })
+      return { status: 'reversed', account: getAccount(), transactionId }
+    })(id)
+  }
+
   function setHeroesUnlocked(updates) {
     return db.transaction((records) => {
       const currentHeroes = records.map(({ id }) => selectHero.get(id))
@@ -213,6 +396,24 @@ export function createDatabase(filename) {
         saveHeroUnlock.run(Number(unlocked), id)
       }
       if (pointsSpent > 0) saveAccountPoints.run(currentAccount.points - pointsSpent)
+      let pointsBeforeUnlock = currentAccount.points
+      for (let index = 0; index < records.length; index += 1) {
+        const record = records[index]
+        const hero = currentHeroes[index]
+        if (hero.unlocked || !record.unlocked) continue
+        const pointsAfterUnlock = pointsBeforeUnlock - HERO_UNLOCK_COST
+        recordPointTransaction({
+          actionType: 'hero_unlock',
+          pointsDelta: -HERO_UNLOCK_COST,
+          balanceAfter: pointsAfterUnlock,
+          description: `Unlocked ${hero.name}`,
+          effectType: 'hero',
+          effectId: record.id,
+          effectBefore: { points: pointsBeforeUnlock, unlocked: false },
+          effectAfter: { points: pointsAfterUnlock, unlocked: true },
+        })
+        pointsBeforeUnlock = pointsAfterUnlock
+      }
       const heroes = records.map(({ id }) => {
         const hero = selectHero.get(id)
         return { ...hero, unlocked: Boolean(hero.unlocked) }
@@ -236,7 +437,21 @@ export function createDatabase(filename) {
 
   function setAccount({ level, points, nextUpgradeCost }) {
     return db.transaction(() => {
+      const before = accountEffect(getAccount())
       saveAccountSettings.run(level, points, nextUpgradeCost)
+      const after = accountEffect(getAccount())
+      const pointsDelta = points - before.points
+      if (pointsDelta !== 0) {
+        recordPointTransaction({
+          actionType: 'manual_adjustment',
+          pointsDelta,
+          balanceAfter: points,
+          description: pointsDelta > 0 ? 'Manually added points' : 'Manually removed points',
+          effectType: 'account',
+          effectBefore: before,
+          effectAfter: after,
+        })
+      }
       return getAccount()
     })()
   }
@@ -254,6 +469,15 @@ export function createDatabase(filename) {
       const updatedPoints = account.points + points
       if (!Number.isSafeInteger(updatedPoints)) return null
       saveAccountPoints.run(updatedPoints)
+      recordPointTransaction({
+        actionType: 'points_added',
+        pointsDelta: points,
+        balanceAfter: updatedPoints,
+        description: `Added ${points.toLocaleString()} points`,
+        effectType: 'points',
+        effectBefore: { points: account.points },
+        effectAfter: { points: updatedPoints },
+      })
       return getAccount()
     })(amount)
   }
@@ -276,7 +500,18 @@ export function createDatabase(filename) {
       const nextUpgradeCost = account.level + 1 >= MAX_ACCOUNT_LEVEL
         ? null
         : cost + UPGRADE_COST_INCREMENT
+      const before = accountEffect(getAccount())
       upgradeAccountRow.run(cost, nextUpgradeCost)
+      const after = accountEffect(getAccount())
+      recordPointTransaction({
+        actionType: 'upgrade',
+        pointsDelta: -cost,
+        balanceAfter: after.points,
+        description: `Upgraded to level ${after.level}`,
+        effectType: 'upgrade',
+        effectBefore: before,
+        effectAfter: after,
+      })
       return { status: 'upgraded', account: getAccount(), cost }
     })()
   }
@@ -322,10 +557,22 @@ export function createDatabase(filename) {
     setGameRewards,
     addPoints,
     upgradeAccount,
+    listPointTransactions,
+    reversePointTransaction,
     setCompletion(id, completed) {
       const result = db
-        .prepare('UPDATE souvenirs SET completed = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
-        .run(Number(completed), id)
+        .prepare(`
+          UPDATE souvenirs
+          SET
+            completed = ?,
+            collected_at = CASE
+              WHEN ? = 1 THEN COALESCE(collected_at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+              ELSE NULL
+            END,
+            updated_at = CURRENT_TIMESTAMP
+          WHERE id = ?
+        `)
+        .run(Number(completed), Number(completed), id)
       const item = result.changes ? readItem(selectOne.get(id)) : null
       return item ? attachHeroes([item])[0] : null
     },

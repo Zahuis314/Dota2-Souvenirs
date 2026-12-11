@@ -8,6 +8,39 @@ export function createApi(database) {
     response.json(database.getAccount())
   })
 
+  app.get('/api/account/transactions', (_request, response) => {
+    response.json(database.listPointTransactions())
+  })
+
+  app.post('/api/account/transactions/:id/reverse', (request, response) => {
+    const id = Number(request.params.id)
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      return response.status(400).json({ error: 'Transaction id must be a positive integer.' })
+    }
+    const result = database.reversePointTransaction(id)
+    if (result.status === 'not_found') {
+      return response.status(404).json({ error: 'Point transaction not found.' })
+    }
+    if (result.status === 'already_reversed') {
+      return response.status(409).json({ error: 'This transaction has already been reversed.' })
+    }
+    if (result.status === 'not_reversible') {
+      return response.status(409).json({ error: 'This transaction cannot be reversed.' })
+    }
+    if (result.status === 'state_changed') {
+      return response.status(409).json({
+        error: 'This transaction cannot be reversed because its account or hero state has changed.',
+      })
+    }
+    if (result.status === 'insufficient_points') {
+      return response.status(409).json({
+        error: 'Not enough points to reverse this transaction.',
+        availablePoints: result.availablePoints,
+      })
+    }
+    return response.json({ account: result.account, transactionId: result.transactionId })
+  })
+
   app.put('/api/account', express.json({ limit: '10kb' }), (request, response) => {
     const { level, points, nextUpgradeCost } = request.body ?? {}
     const maxLevel = database.getAccount().maxLevel

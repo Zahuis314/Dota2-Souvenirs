@@ -1,7 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import './App.css'
-import type { Account, AvailabilityFilter, Hero, Souvenir, StatusFilter, UnlockFilter } from './types'
+import { calculateHeroExclusiveProgress } from './heroExclusiveProgress'
+import type {
+  Account,
+  AvailabilityFilter,
+  Hero,
+  PointTransaction,
+  Souvenir,
+  StatusFilter,
+  UnlockFilter,
+} from './types'
 
 type ImportIssue = { row: number; message: string }
 type ImportResult = {
@@ -116,6 +125,25 @@ async function responseJson<T>(response: Response): Promise<T> {
   return body as T
 }
 
+function formatCollectedAt(value: string | null) {
+  if (!value) return null
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return null
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(date)
+}
+
+function formatTransactionDate(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(date)
+}
+
 function getGamesNeeded(pointsNeeded: number, pointsPerGame: number) {
   if (pointsNeeded <= 0) return 0
   return pointsPerGame > 0 ? Math.ceil(pointsNeeded / pointsPerGame) : null
@@ -165,24 +193,32 @@ function CatalogImage({
   )
 }
 
-async function fetchCatalogData(): Promise<{ souvenirs: Souvenir[]; heroes: Hero[]; account: Account }> {
-  const [souvenirsResponse, heroesResponse, accountResponse] = await Promise.all([
+async function fetchCatalogData(): Promise<{
+  souvenirs: Souvenir[]
+  heroes: Hero[]
+  account: Account
+  transactions: PointTransaction[]
+}> {
+  const [souvenirsResponse, heroesResponse, accountResponse, transactionsResponse] = await Promise.all([
     fetch('/api/souvenirs'),
     fetch('/api/heroes'),
     fetch('/api/account'),
+    fetch('/api/account/transactions'),
   ])
-  const [souvenirs, heroes, account] = await Promise.all([
+  const [souvenirs, heroes, account, transactions] = await Promise.all([
     responseJson<Souvenir[]>(souvenirsResponse),
     responseJson<Hero[]>(heroesResponse),
     responseJson<Account>(accountResponse),
+    responseJson<PointTransaction[]>(transactionsResponse),
   ])
-  return { souvenirs, heroes, account }
+  return { souvenirs, heroes, account, transactions }
 }
 
 function App() {
   const [souvenirs, setSouvenirs] = useState<Souvenir[]>([])
   const [heroes, setHeroes] = useState<Hero[]>([])
   const [account, setAccount] = useState<Account | null>(null)
+  const [pointTransactions, setPointTransactions] = useState<PointTransaction[]>([])
   const [pending, setPending] = useState<Record<string, boolean>>({})
   const [pendingHeroUnlocks, setPendingHeroUnlocks] = useState<Record<string, boolean>>({})
   const [query, setQuery] = useState('')
@@ -203,6 +239,7 @@ function App() {
   const [savingId, setSavingId] = useState<string | null>(null)
   const [savingHeroChanges, setSavingHeroChanges] = useState(false)
   const [savingAccount, setSavingAccount] = useState(false)
+  const [reversingTransactionId, setReversingTransactionId] = useState<number | null>(null)
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null)
   const [importIssues, setImportIssues] = useState<ImportIssue[]>([])
   const fileInput = useRef<HTMLInputElement>(null)
@@ -213,6 +250,7 @@ function App() {
       setSouvenirs(catalog.souvenirs)
       setHeroes(catalog.heroes)
       setAccount(catalog.account)
+      setPointTransactions(catalog.transactions)
       setGameRewardDraft({
         pointsPerWin: String(catalog.account.pointsPerWin),
         pointsPerLoss: String(catalog.account.pointsPerLoss),
@@ -228,6 +266,11 @@ function App() {
     }
   }
 
+  const refreshPointTransactions = async () => {
+    const response = await fetch('/api/account/transactions')
+    setPointTransactions(await responseJson<PointTransaction[]>(response))
+  }
+
   useEffect(() => {
     let active = true
     fetchCatalogData()
@@ -236,6 +279,7 @@ function App() {
           setSouvenirs(catalog.souvenirs)
           setHeroes(catalog.heroes)
           setAccount(catalog.account)
+          setPointTransactions(catalog.transactions)
           setGameRewardDraft({
             pointsPerWin: String(catalog.account.pointsPerWin),
             pointsPerLoss: String(catalog.account.pointsPerLoss),
@@ -325,6 +369,10 @@ function App() {
     }
     return counts
   }, [facetSouvenirs.hero, heroes])
+  const heroExclusiveProgress = useMemo(
+    () => calculateHeroExclusiveProgress(heroes, souvenirs),
+    [heroes, souvenirs],
+  )
   const tagCounts = useMemo(() => {
     const counts = new Map<string, number>()
     for (const item of facetSouvenirs.tags) {
@@ -420,6 +468,7 @@ function App() {
       const result = await responseJson<HeroUnlockSaveResult>(response)
       const savedById = new Map(result.heroes.map((hero) => [hero.id, hero]))
       setAccount(result.account)
+      await refreshPointTransactions()
       setHeroes((current) => current.map((hero) => savedById.get(hero.id) ?? hero))
       setSouvenirs((current) => current.map((item) => ({
         ...item,
@@ -461,6 +510,7 @@ function App() {
       })
       const updatedAccount = await responseJson<Account>(response)
       setAccount(updatedAccount)
+      await refreshPointTransactions()
       setPointsToAdd('')
       setFeedback({ error: false, message: `Added ${amount} points to your account.` })
     } catch (error) {
@@ -486,6 +536,7 @@ function App() {
       })
       const result = await responseJson<{ account: Account; cost: number }>(response)
       setAccount(result.account)
+      await refreshPointTransactions()
       setFeedback({
         error: false,
         message: `Upgraded to level ${result.account.level} for ${result.cost} points.`,
@@ -553,6 +604,7 @@ function App() {
       })
       const updatedAccount = await responseJson<Account>(response)
       setAccount(updatedAccount)
+      await refreshPointTransactions()
       setAccountEditor(null)
       setFeedback({ error: false, message: 'Account values saved.' })
     } catch (error) {
@@ -562,6 +614,27 @@ function App() {
       })
     } finally {
       setSavingAccount(false)
+    }
+  }
+
+  const reversePointTransaction = async (transaction: PointTransaction) => {
+    setReversingTransactionId(transaction.id)
+    setFeedback(null)
+    try {
+      const response = await fetch(`/api/account/transactions/${transaction.id}/reverse`, {
+        method: 'POST',
+      })
+      const result = await responseJson<{ account: Account; transactionId: number }>(response)
+      setAccount(result.account)
+      await refreshPointTransactions()
+      setFeedback({ error: false, message: `Reversed "${transaction.description}".` })
+    } catch (error) {
+      setFeedback({
+        error: true,
+        message: error instanceof Error ? error.message : 'Could not reverse this transaction.',
+      })
+    } finally {
+      setReversingTransactionId(null)
     }
   }
 
@@ -673,6 +746,7 @@ function App() {
     const visibleHeroes = primaryHeroes.length > 0 ? primaryHeroes : item.heroes
     const heroNames = visibleHeroes.slice(0, 3).map((hero) => hero.name)
     const remainingHeroes = visibleHeroes.length - heroNames.length
+    const collectedAt = formatCollectedAt(item.collectedAt)
     const availability = item.poolType === 'hero_exclusive'
       ? 'Exclusive'
       : item.poolType === 'shared_main' || item.poolType === 'universal_flex'
@@ -709,6 +783,9 @@ function App() {
           <div className="card-tags" aria-label={`Tags: ${item.tags.join(', ')}`}>
             {item.tags.map((tag) => <span className="souvenir-tag" key={tag}>{tag}</span>)}
           </div>
+        )}
+        {collectedAt && (
+          <p className="collected-at">Collected {collectedAt}</p>
         )}
         <div className="card-footer">
           <label className="completion-control">
@@ -758,22 +835,6 @@ function App() {
       </section>
 
       <section className="toolbar" aria-label="Catalog controls">
-        <label className="search-field">
-          <span className="search-icon" aria-hidden="true">⌕</span>
-          <span className="visually-hidden">Search souvenirs</span>
-          <input
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Search your collection..."
-          />
-          {query && (
-            <button className="clear-search" type="button" onClick={() => setQuery('')} aria-label="Clear search">
-              ×
-            </button>
-          )}
-        </label>
-
         <div className="toolbar-actions">
           <label className="button button-muted import-button">
             <span aria-hidden="true">↑</span> Import
@@ -785,6 +846,19 @@ function App() {
         </div>
       </section>
 
+      <details className="points-section" open>
+        <summary className="points-section-summary">
+          <span>
+            <span className="eyebrow">POINTS</span>
+            <strong>Account, history, and progress planner</strong>
+          </span>
+          <span className="points-section-summary-values">
+            Level {account?.level ?? '—'} · {account?.points ?? '—'} points
+          </span>
+          <span className="points-section-chevron" aria-hidden="true">⌄</span>
+        </summary>
+
+        <div className="points-section-content">
       <section className="account-panel" aria-labelledby="account-title">
         <div className="account-panel-heading">
           <div>
@@ -939,6 +1013,84 @@ function App() {
         </p>
       </section>
 
+      <section className="point-history" aria-labelledby="point-history-title">
+        <div className="point-history-heading">
+          <div>
+            <p className="eyebrow">POINT LEDGER</p>
+            <h2 id="point-history-title">Point history</h2>
+          </div>
+          <span>{pointTransactions.length} {pointTransactions.length === 1 ? 'entry' : 'entries'}</span>
+        </div>
+        {pointTransactions.length === 0 ? (
+          <p className="point-history-empty">Point changes will appear here as you add points, upgrade, or unlock heroes.</p>
+        ) : (
+          <div className="point-history-table-wrap">
+            <table className="point-history-table">
+              <thead>
+                <tr>
+                  <th scope="col">Date</th>
+                  <th scope="col">Action</th>
+                  <th scope="col">Points</th>
+                  <th scope="col">Balance</th>
+                  <th scope="col">Status</th>
+                  <th scope="col"><span className="visually-hidden">Reverse action</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {pointTransactions.map((transaction) => {
+                  const actionLabel = {
+                    points_added: 'Points added',
+                    manual_adjustment: 'Manual adjustment',
+                    upgrade: 'Level upgrade',
+                    hero_unlock: 'Hero unlock',
+                    reversal: 'Reversal',
+                  }[transaction.actionType]
+                  const canReverse =
+                    transaction.reversible &&
+                    !transaction.reversed &&
+                    reversingTransactionId === null &&
+                    !savingAccount &&
+                    !savingHeroChanges
+                  return (
+                    <tr key={transaction.id} className={transaction.reversed ? 'is-reversed' : ''}>
+                      <td>{formatTransactionDate(transaction.createdAt)}</td>
+                      <th scope="row">
+                        <span className="transaction-action-label">{actionLabel}</span>
+                        {transaction.description}
+                      </th>
+                      <td className={transaction.pointsDelta >= 0 ? 'points-added' : 'points-used'}>
+                        {transaction.pointsDelta >= 0 ? '+' : '−'}{Math.abs(transaction.pointsDelta).toLocaleString()}
+                      </td>
+                      <td>{transaction.balanceAfter.toLocaleString()}</td>
+                      <td>
+                        <span className={`transaction-status${transaction.reversed ? ' is-reversed' : ''}`}>
+                          {transaction.reversed ? 'Reversed' : transaction.actionType === 'reversal' ? 'Applied' : 'Active'}
+                        </span>
+                      </td>
+                      <td>
+                        {transaction.reversible && (
+                          <button
+                            className="button button-muted reverse-button"
+                            type="button"
+                            disabled={!canReverse}
+                            onClick={() => void reversePointTransaction(transaction)}
+                          >
+                            {reversingTransactionId === transaction.id ? 'Reversing…' : transaction.reversed ? 'Reversed' : 'Reverse'}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="point-history-note">
+          Reversing a transaction restores its points and reverses its level or hero unlock state when that state has not changed since.
+        </p>
+      </section>
+
       <section className="progress-planner" aria-labelledby="progress-planner-title">
         <div className="progress-planner-heading">
           <div>
@@ -1054,6 +1206,8 @@ function App() {
           </p>
         </div>
       </section>
+        </div>
+      </details>
 
       <section className="hero-filter-section" aria-labelledby="hero-filter-title">
         <div className="hero-filter-header">
@@ -1079,11 +1233,12 @@ function App() {
           </button>
           {heroes.map((hero) => {
             const unlocked = pendingHeroUnlocks[hero.id] ?? hero.unlocked
+            const exclusivesComplete = heroExclusiveProgress.get(hero.id)?.isComplete ?? false
             return (
               <div className="hero-roster-card" key={hero.id}>
                 <button
                   type="button"
-                  className={`hero-filter-card${selectedHero === hero.id ? ' is-selected' : ''}`}
+                  className={`hero-filter-card${selectedHero === hero.id ? ' is-selected' : ''}${exclusivesComplete ? ' has-all-exclusives' : ''}`}
                   aria-pressed={selectedHero === hero.id}
                   onClick={() => setSelectedHero(hero.id)}
                 >
@@ -1099,6 +1254,9 @@ function App() {
                   <span className={`hero-lock-state${unlocked ? ' is-unlocked' : ''}`}>
                     {unlocked ? 'Unlocked' : 'Locked'}
                   </span>
+                  {exclusivesComplete && (
+                    <span className="hero-exclusive-complete">✓ All exclusives collected</span>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -1236,6 +1394,25 @@ function App() {
               )
             })}
           </div>
+        </div>
+      </section>
+
+      <section className="souvenir-search" aria-label="Filter souvenirs by name">
+        <label htmlFor="souvenir-name-filter">Filter by name</label>
+        <div className="search-field">
+          <span className="search-icon" aria-hidden="true">⌕</span>
+          <input
+            id="souvenir-name-filter"
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search souvenirs..."
+          />
+          {query && (
+            <button className="clear-search" type="button" onClick={() => setQuery('')} aria-label="Clear search">
+              ×
+            </button>
+          )}
         </div>
       </section>
 

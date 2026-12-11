@@ -2,10 +2,12 @@
 
 A locally hosted React app for searching a souvenir catalog and saving completion progress to SQLite. Catalog data is managed locally; import a JSON or CSV file to populate and update your collection.
 
-The icon-led hero roster filters the catalog by hero and lets you stage hero lock changes, then save them together from the roster block. A souvenir is unlocked when at least one of its assigned heroes is unlocked; use the unlock-status filter to show locked or unlocked souvenirs.
+The icon-led hero roster filters the catalog, highlights heroes whose exclusive souvenirs are all collected, and lets you stage hero lock changes before saving them together from the roster block. A souvenir is unlocked when at least one of its assigned heroes is unlocked; use the unlock-status filter to show locked or unlocked souvenirs. Collected souvenirs show the local date and time they were first marked complete, and clearing completion also clears that timestamp.
 Facet counts update to reflect selections in the other active filters.
 
 The account panel tracks level and points. A new account starts at level 34 with 1 point; upgrades start at 88 points and increase by 2 per level, up to level 80. Add points or use **Edit values** to set the level, points, and next upgrade cost manually. Unlocking a hero costs 100 points, charged when staged changes are saved; locking a hero does not refund points.
+
+Point history records additions, manual adjustments, upgrades, hero unlocks, and reversals. Each active entry has a **Reverse** action that restores the points and, when still unchanged, reverses the associated level or hero unlock state. Reversed entries remain in the ledger and cannot be reversed again.
 
 The progress planner totals the points needed for remaining upgrades, currently locked heroes, and both goals together, subtracting the available balance once. Enter and save the actual point rewards for wins and losses to see game-count and total match-time estimates. The average match time defaults to an editable 40-minute estimate; time totals exclude queue and loading time. Reward values default to 0 until configured, and estimates assume every game has the same outcome. Account values and game settings persist in SQLite.
 
