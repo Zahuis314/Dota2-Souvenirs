@@ -6,6 +6,17 @@ export type Hero = {
   unlocked: boolean
 }
 
+export type Account = {
+  level: number
+  points: number
+  nextUpgradeCost: number | null
+  maxLevel: number
+  heroUnlockCost: number
+  pointsPerWin: number
+  pointsPerLoss: number
+  averageMatchMinutes: number
+}
+
 export type HeroAssignment = {
   id: string
   name: string

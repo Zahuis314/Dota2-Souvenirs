@@ -4,6 +4,77 @@ import { parseImport, serializeCsv } from './catalog.js'
 export function createApi(database) {
   const app = express()
 
+  app.get('/api/account', (_request, response) => {
+    response.json(database.getAccount())
+  })
+
+  app.put('/api/account', express.json({ limit: '10kb' }), (request, response) => {
+    const { level, points, nextUpgradeCost } = request.body ?? {}
+    const maxLevel = database.getAccount().maxLevel
+    if (!Number.isSafeInteger(level) || level < 0 || level > maxLevel) {
+      return response.status(400).json({ error: `level must be an integer between 0 and ${maxLevel}.` })
+    }
+    if (!Number.isSafeInteger(points) || points < 0) {
+      return response.status(400).json({ error: 'points must be a non-negative integer.' })
+    }
+    if (level === maxLevel ? nextUpgradeCost !== null : (
+      !Number.isSafeInteger(nextUpgradeCost) || nextUpgradeCost < 0 || nextUpgradeCost > 1000000000
+    )) {
+      return response.status(400).json({
+        error: level === maxLevel
+          ? 'nextUpgradeCost must be null at maximum level.'
+          : 'nextUpgradeCost must be a non-negative integer no greater than 1000000000.',
+      })
+    }
+    return response.json(database.setAccount({ level, points, nextUpgradeCost }))
+  })
+
+  app.post('/api/account/points', express.json({ limit: '10kb' }), (request, response) => {
+    const amount = request.body?.amount
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 1000000) {
+      return response.status(400).json({ error: 'amount must be a positive integer no greater than 1000000.' })
+    }
+    const account = database.addPoints(amount)
+    if (!account) return response.status(409).json({ error: 'The account point balance is too large to update.' })
+    return response.json(account)
+  })
+
+  app.post('/api/account/upgrade', express.json({ limit: '10kb' }), (_request, response) => {
+    const result = database.upgradeAccount()
+    if (result.status === 'max_level') {
+      return response.status(409).json({ error: 'The account is already at maximum level.' })
+    }
+    if (result.status === 'insufficient_points') {
+      return response.status(409).json({
+        error: 'Not enough points for this upgrade.',
+        requiredPoints: result.requiredPoints,
+        availablePoints: result.availablePoints,
+      })
+    }
+    return response.json({ account: result.account, cost: result.cost })
+  })
+
+  app.put('/api/account/game-rewards', express.json({ limit: '10kb' }), (request, response) => {
+    const { pointsPerWin, pointsPerLoss, averageMatchMinutes } = request.body ?? {}
+    if (
+      !Number.isSafeInteger(pointsPerWin) ||
+      pointsPerWin < 0 ||
+      pointsPerWin > 1000000 ||
+      !Number.isSafeInteger(pointsPerLoss) ||
+      pointsPerLoss < 0 ||
+      pointsPerLoss > 1000000 ||
+      typeof averageMatchMinutes !== 'number' ||
+      !Number.isFinite(averageMatchMinutes) ||
+      averageMatchMinutes <= 0 ||
+      averageMatchMinutes > 300
+    ) {
+      return response.status(400).json({
+        error: 'Game rewards must be integers from 0 to 1000000, and averageMatchMinutes must be greater than 0 and at most 300.',
+      })
+    }
+    return response.json(database.setGameRewards({ pointsPerWin, pointsPerLoss, averageMatchMinutes }))
+  })
+
   app.get('/api/souvenirs', (_request, response) => {
     response.json(database.list())
   })
@@ -36,18 +107,42 @@ export function createApi(database) {
       updates.push({ id, unlocked: record.unlocked })
     }
 
-    const heroes = database.setHeroesUnlocked(updates)
-    if (!heroes) return response.status(404).json({ error: 'One or more heroes were not found.' })
-    return response.json(heroes)
+    const result = database.setHeroesUnlocked(updates)
+    if (result.status === 'not_found') {
+      return response.status(404).json({ error: 'One or more heroes were not found.' })
+    }
+    if (result.status === 'insufficient_points') {
+      return response.status(409).json({
+        error: 'Not enough points to unlock the selected heroes.',
+        requiredPoints: result.requiredPoints,
+        availablePoints: result.availablePoints,
+      })
+    }
+    return response.json({
+      heroes: result.heroes,
+      account: result.account,
+      pointsSpent: result.pointsSpent,
+    })
   })
 
   app.put('/api/heroes/:id/unlocked', express.json({ limit: '10kb' }), (request, response) => {
     if (typeof request.body?.unlocked !== 'boolean') {
       return response.status(400).json({ error: 'unlocked must be true or false.' })
     }
-    const hero = database.setHeroUnlocked(request.params.id, request.body.unlocked)
-    if (!hero) return response.status(404).json({ error: 'Hero not found.' })
-    return response.json(hero)
+    const result = database.setHeroUnlocked(request.params.id, request.body.unlocked)
+    if (result.status === 'not_found') return response.status(404).json({ error: 'Hero not found.' })
+    if (result.status === 'insufficient_points') {
+      return response.status(409).json({
+        error: 'Not enough points to unlock this hero.',
+        requiredPoints: result.requiredPoints,
+        availablePoints: result.availablePoints,
+      })
+    }
+    return response.json({
+      hero: result.heroes[0],
+      account: result.account,
+      pointsSpent: result.pointsSpent,
+    })
   })
 
   app.put('/api/souvenirs/:id/completion', express.json({ limit: '10kb' }), (request, response) => {

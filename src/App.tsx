@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ChangeEvent } from 'react'
+import type { ChangeEvent, FormEvent } from 'react'
 import './App.css'
-import type { AvailabilityFilter, Hero, Souvenir, StatusFilter, UnlockFilter } from './types'
+import type { Account, AvailabilityFilter, Hero, Souvenir, StatusFilter, UnlockFilter } from './types'
 
 type ImportIssue = { row: number; message: string }
 type ImportResult = {
@@ -20,6 +20,31 @@ type SouvenirFilters = {
   selectedTags: string[]
   pendingHeroUnlocks: Record<string, boolean>
 }
+type HeroUnlockSaveResult = {
+  heroes: Hero[]
+  account: Account
+  pointsSpent: number
+}
+type AccountEditorDraft = {
+  level: string
+  points: string
+  nextUpgradeCost: string
+}
+type GameRewardDraft = {
+  pointsPerWin: string
+  pointsPerLoss: string
+  averageMatchMinutes: string
+}
+type ProgressGoal = {
+  id: 'levels' | 'heroes' | 'both'
+  label: string
+  totalCost: number
+  pointsNeeded: number
+}
+
+const INITIAL_ACCOUNT_LEVEL = 34
+const INITIAL_UPGRADE_COST = 88
+const UPGRADE_COST_INCREMENT = 2
 
 function matchesSouvenir(
   item: Souvenir,
@@ -91,6 +116,30 @@ async function responseJson<T>(response: Response): Promise<T> {
   return body as T
 }
 
+function getGamesNeeded(pointsNeeded: number, pointsPerGame: number) {
+  if (pointsNeeded <= 0) return 0
+  return pointsPerGame > 0 ? Math.ceil(pointsNeeded / pointsPerGame) : null
+}
+
+function displayGamesNeeded(pointsNeeded: number, pointsPerGame: number, outcome: 'win' | 'loss') {
+  const games = getGamesNeeded(pointsNeeded, pointsPerGame)
+  if (games === null) return 'Set reward'
+  const pluralOutcome = outcome === 'loss' ? 'losses' : 'wins'
+  return `${games.toLocaleString()} ${games === 1 ? outcome : pluralOutcome}`
+}
+
+function displayMatchTime(pointsNeeded: number, pointsPerGame: number, averageMatchMinutes: number) {
+  const games = getGamesNeeded(pointsNeeded, pointsPerGame)
+  if (games === null) return 'Set reward'
+  if (games === 0) return '0m'
+  if (averageMatchMinutes <= 0) return 'Set average'
+  const totalMinutes = Math.ceil(games * averageMatchMinutes)
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  if (hours === 0) return `${minutes}m`
+  return minutes === 0 ? `${hours.toLocaleString()}h` : `${hours.toLocaleString()}h ${minutes}m`
+}
+
 function CatalogImage({
   src,
   className,
@@ -116,24 +165,34 @@ function CatalogImage({
   )
 }
 
-async function fetchCatalogData(): Promise<{ souvenirs: Souvenir[]; heroes: Hero[] }> {
-  const [souvenirsResponse, heroesResponse] = await Promise.all([
+async function fetchCatalogData(): Promise<{ souvenirs: Souvenir[]; heroes: Hero[]; account: Account }> {
+  const [souvenirsResponse, heroesResponse, accountResponse] = await Promise.all([
     fetch('/api/souvenirs'),
     fetch('/api/heroes'),
+    fetch('/api/account'),
   ])
-  const [souvenirs, heroes] = await Promise.all([
+  const [souvenirs, heroes, account] = await Promise.all([
     responseJson<Souvenir[]>(souvenirsResponse),
     responseJson<Hero[]>(heroesResponse),
+    responseJson<Account>(accountResponse),
   ])
-  return { souvenirs, heroes }
+  return { souvenirs, heroes, account }
 }
 
 function App() {
   const [souvenirs, setSouvenirs] = useState<Souvenir[]>([])
   const [heroes, setHeroes] = useState<Hero[]>([])
+  const [account, setAccount] = useState<Account | null>(null)
   const [pending, setPending] = useState<Record<string, boolean>>({})
   const [pendingHeroUnlocks, setPendingHeroUnlocks] = useState<Record<string, boolean>>({})
   const [query, setQuery] = useState('')
+  const [pointsToAdd, setPointsToAdd] = useState('')
+  const [accountEditor, setAccountEditor] = useState<AccountEditorDraft | null>(null)
+  const [gameRewardDraft, setGameRewardDraft] = useState<GameRewardDraft>({
+    pointsPerWin: '0',
+    pointsPerLoss: '0',
+    averageMatchMinutes: '40',
+  })
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [availabilityFilter, setAvailabilityFilter] = useState<AvailabilityFilter>('all')
   const [unlockFilter, setUnlockFilter] = useState<UnlockFilter>('all')
@@ -143,6 +202,7 @@ function App() {
   const [loading, setLoading] = useState(true)
   const [savingId, setSavingId] = useState<string | null>(null)
   const [savingHeroChanges, setSavingHeroChanges] = useState(false)
+  const [savingAccount, setSavingAccount] = useState(false)
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null)
   const [importIssues, setImportIssues] = useState<ImportIssue[]>([])
   const fileInput = useRef<HTMLInputElement>(null)
@@ -152,6 +212,12 @@ function App() {
       const catalog = await fetchCatalogData()
       setSouvenirs(catalog.souvenirs)
       setHeroes(catalog.heroes)
+      setAccount(catalog.account)
+      setGameRewardDraft({
+        pointsPerWin: String(catalog.account.pointsPerWin),
+        pointsPerLoss: String(catalog.account.pointsPerLoss),
+        averageMatchMinutes: String(catalog.account.averageMatchMinutes),
+      })
     } catch (error) {
       setFeedback({
         error: true,
@@ -169,6 +235,12 @@ function App() {
         if (active) {
           setSouvenirs(catalog.souvenirs)
           setHeroes(catalog.heroes)
+          setAccount(catalog.account)
+          setGameRewardDraft({
+            pointsPerWin: String(catalog.account.pointsPerWin),
+            pointsPerLoss: String(catalog.account.pointsPerLoss),
+            averageMatchMinutes: String(catalog.account.averageMatchMinutes),
+          })
         }
       })
       .catch((error: unknown) => {
@@ -225,6 +297,25 @@ function App() {
   ).length
   const lockedSouvenirCount = facetSouvenirs.unlock.length - unlockedSouvenirCount
   const pendingHeroUnlockCount = Object.keys(pendingHeroUnlocks).length
+  const pendingHeroUnlockCost =
+    Object.values(pendingHeroUnlocks).filter(Boolean).length * (account?.heroUnlockCost ?? 100)
+  const progressGoals = useMemo<ProgressGoal[]>(() => {
+    if (!account) return []
+    const remainingLevels = account.maxLevel - account.level
+    const levelCost = account.nextUpgradeCost === null
+      ? 0
+      : remainingLevels * (account.nextUpgradeCost + remainingLevels - 1)
+    const heroCost = heroes.filter((hero) => !hero.unlocked).length * account.heroUnlockCost
+    const goals: Omit<ProgressGoal, 'pointsNeeded'>[] = [
+      { id: 'levels', label: 'Reach max level', totalCost: levelCost },
+      { id: 'heroes', label: 'Unlock all locked heroes', totalCost: heroCost },
+      { id: 'both', label: 'Max level + all heroes', totalCost: levelCost + heroCost },
+    ]
+    return goals.map((goal) => ({
+      ...goal,
+      pointsNeeded: Math.max(0, goal.totalCost - account.points),
+    }))
+  }, [account, heroes])
   const heroCounts = useMemo(() => {
     const counts = new Map(heroes.map((hero) => [hero.id, 0]))
     for (const item of facetSouvenirs.hero) {
@@ -326,8 +417,9 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ heroes: updates }),
       })
-      const saved = await responseJson<Hero[]>(response)
-      const savedById = new Map(saved.map((hero) => [hero.id, hero]))
+      const result = await responseJson<HeroUnlockSaveResult>(response)
+      const savedById = new Map(result.heroes.map((hero) => [hero.id, hero]))
+      setAccount(result.account)
       setHeroes((current) => current.map((hero) => savedById.get(hero.id) ?? hero))
       setSouvenirs((current) => current.map((item) => ({
         ...item,
@@ -339,7 +431,7 @@ function App() {
       setPendingHeroUnlocks({})
       setFeedback({
         error: false,
-        message: `Saved ${saved.length} hero lock change${saved.length === 1 ? '' : 's'}.`,
+        message: `Saved ${result.heroes.length} hero lock change${result.heroes.length === 1 ? '' : 's'}; spent ${result.pointsSpent} points.`,
       })
     } catch (error) {
       setFeedback({
@@ -348,6 +440,177 @@ function App() {
       })
     } finally {
       setSavingHeroChanges(false)
+    }
+  }
+
+  const handleAddPoints = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const amount = Number(pointsToAdd)
+    if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 1000000) {
+      setFeedback({ error: true, message: 'Enter a whole number between 1 and 1,000,000.' })
+      return
+    }
+
+    setSavingAccount(true)
+    setFeedback(null)
+    try {
+      const response = await fetch('/api/account/points', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount }),
+      })
+      const updatedAccount = await responseJson<Account>(response)
+      setAccount(updatedAccount)
+      setPointsToAdd('')
+      setFeedback({ error: false, message: `Added ${amount} points to your account.` })
+    } catch (error) {
+      setFeedback({
+        error: true,
+        message: error instanceof Error ? error.message : 'Could not add points.',
+      })
+    } finally {
+      setSavingAccount(false)
+    }
+  }
+
+  const upgradeAccount = async () => {
+    if (!account || account.nextUpgradeCost === null) return
+
+    setSavingAccount(true)
+    setFeedback(null)
+    try {
+      const response = await fetch('/api/account/upgrade', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+      const result = await responseJson<{ account: Account; cost: number }>(response)
+      setAccount(result.account)
+      setFeedback({
+        error: false,
+        message: `Upgraded to level ${result.account.level} for ${result.cost} points.`,
+      })
+    } catch (error) {
+      setFeedback({
+        error: true,
+        message: error instanceof Error ? error.message : 'Could not upgrade the account.',
+      })
+    } finally {
+      setSavingAccount(false)
+    }
+  }
+
+  const openAccountEditor = () => {
+    if (!account) return
+    setAccountEditor({
+      level: String(account.level),
+      points: String(account.points),
+      nextUpgradeCost: account.nextUpgradeCost === null ? '' : String(account.nextUpgradeCost),
+    })
+    setFeedback(null)
+  }
+
+  const changeAccountLevel = (levelValue: string) => {
+    if (!account) return
+    const level = Number(levelValue)
+    const nextUpgradeCost = !levelValue || !Number.isInteger(level) || level >= account.maxLevel
+      ? ''
+      : String(INITIAL_UPGRADE_COST + (level - INITIAL_ACCOUNT_LEVEL) * UPGRADE_COST_INCREMENT)
+    setAccountEditor((current) => current && ({
+      ...current,
+      level: levelValue,
+      nextUpgradeCost,
+    }))
+  }
+
+  const saveAccountSettings = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!account || !accountEditor) return
+    const level = Number(accountEditor.level)
+    const points = Number(accountEditor.points)
+    const nextUpgradeCost = level === account.maxLevel ? null : Number(accountEditor.nextUpgradeCost)
+    if (
+      !Number.isSafeInteger(level) ||
+      level < 0 ||
+      level > account.maxLevel ||
+      !Number.isSafeInteger(points) ||
+      points < 0 ||
+      (nextUpgradeCost !== null && (
+        !Number.isSafeInteger(nextUpgradeCost) || nextUpgradeCost < 0 || nextUpgradeCost > 1000000000
+      ))
+    ) {
+      setFeedback({ error: true, message: 'Enter valid whole-number account values.' })
+      return
+    }
+
+    setSavingAccount(true)
+    setFeedback(null)
+    try {
+      const response = await fetch('/api/account', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ level, points, nextUpgradeCost }),
+      })
+      const updatedAccount = await responseJson<Account>(response)
+      setAccount(updatedAccount)
+      setAccountEditor(null)
+      setFeedback({ error: false, message: 'Account values saved.' })
+    } catch (error) {
+      setFeedback({
+        error: true,
+        message: error instanceof Error ? error.message : 'Could not save account values.',
+      })
+    } finally {
+      setSavingAccount(false)
+    }
+  }
+
+  const saveGameRewards = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const pointsPerWin = Number(gameRewardDraft.pointsPerWin)
+    const pointsPerLoss = Number(gameRewardDraft.pointsPerLoss)
+    const averageMatchMinutes = Number(gameRewardDraft.averageMatchMinutes)
+    if (
+      !Number.isSafeInteger(pointsPerWin) ||
+      pointsPerWin < 0 ||
+      pointsPerWin > 1000000 ||
+      !Number.isSafeInteger(pointsPerLoss) ||
+      pointsPerLoss < 0 ||
+      pointsPerLoss > 1000000 ||
+      !Number.isFinite(averageMatchMinutes) ||
+      averageMatchMinutes <= 0 ||
+      averageMatchMinutes > 300
+    ) {
+      setFeedback({
+        error: true,
+        message: 'Enter whole-number game rewards between 0 and 1,000,000 and an average match time from 0.1 to 300 minutes.',
+      })
+      return
+    }
+
+    setSavingAccount(true)
+    setFeedback(null)
+    try {
+      const response = await fetch('/api/account/game-rewards', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pointsPerWin, pointsPerLoss, averageMatchMinutes }),
+      })
+      const updatedAccount = await responseJson<Account>(response)
+      setAccount(updatedAccount)
+      setGameRewardDraft({
+        pointsPerWin: String(updatedAccount.pointsPerWin),
+        pointsPerLoss: String(updatedAccount.pointsPerLoss),
+        averageMatchMinutes: String(updatedAccount.averageMatchMinutes),
+      })
+      setFeedback({ error: false, message: 'Game reward values saved.' })
+    } catch (error) {
+      setFeedback({
+        error: true,
+        message: error instanceof Error ? error.message : 'Could not save game reward values.',
+      })
+    } finally {
+      setSavingAccount(false)
     }
   }
 
@@ -522,6 +785,276 @@ function App() {
         </div>
       </section>
 
+      <section className="account-panel" aria-labelledby="account-title">
+        <div className="account-panel-heading">
+          <div>
+            <p className="eyebrow">ACCOUNT PROGRESSION</p>
+            <h2 id="account-title">Level and points</h2>
+          </div>
+          <div className="account-header-actions">
+            <span className="account-level-badge">
+              Level {account?.level ?? '—'} <span>/ {account?.maxLevel ?? 80}</span>
+            </span>
+            <button
+              className="button button-muted account-edit-button"
+              type="button"
+              disabled={!account || savingAccount || savingHeroChanges}
+              aria-expanded={accountEditor !== null}
+              aria-controls="account-editor"
+              onClick={() => accountEditor ? setAccountEditor(null) : openAccountEditor()}
+            >
+              {accountEditor ? 'Cancel editing' : 'Edit values'}
+            </button>
+          </div>
+        </div>
+        <div className="account-stat-grid" aria-live="polite">
+          <div className="account-stat">
+            <span>Current level</span>
+            <strong>{account?.level ?? '—'}</strong>
+          </div>
+          <div className="account-stat">
+            <span>Next upgrade cost</span>
+            <strong>{account?.nextUpgradeCost === null ? 'Max level' : account?.nextUpgradeCost ?? '—'}</strong>
+            {account?.nextUpgradeCost !== null && account && <small>points</small>}
+          </div>
+          <div className="account-stat">
+            <span>Available points</span>
+            <strong>{account?.points ?? '—'}</strong>
+          </div>
+        </div>
+        {account && accountEditor ? (
+          <form
+            id="account-editor"
+            className="account-editor"
+            onSubmit={(event) => void saveAccountSettings(event)}
+          >
+            <label>
+              Level
+              <input
+                type="number"
+                min="0"
+                max={account.maxLevel}
+                step="1"
+                required
+                value={accountEditor.level}
+                onChange={(event) => changeAccountLevel(event.target.value)}
+              />
+            </label>
+            <label>
+              Available points
+              <input
+                type="number"
+                min="0"
+                max={Number.MAX_SAFE_INTEGER}
+                step="1"
+                required
+                value={accountEditor.points}
+                onChange={(event) => setAccountEditor((current) => current && ({
+                  ...current,
+                  points: event.target.value,
+                }))}
+              />
+            </label>
+            <label>
+              Next upgrade cost
+              <input
+                type="number"
+                min="0"
+                max="1000000000"
+                step="1"
+                required={Number(accountEditor.level) < account.maxLevel}
+                disabled={Number(accountEditor.level) >= account.maxLevel}
+                value={accountEditor.nextUpgradeCost}
+                onChange={(event) => setAccountEditor((current) => current && ({
+                  ...current,
+                  nextUpgradeCost: event.target.value,
+                }))}
+              />
+            </label>
+            <div className="account-editor-actions">
+              <button className="button button-gold" type="submit" disabled={savingAccount || savingHeroChanges}>
+                {savingAccount ? 'Saving…' : 'Save account values'}
+              </button>
+              <span>{Number(accountEditor.level) >= account.maxLevel ? 'No next upgrade at max level.' : 'Upgrade cost rises by 2 after each level.'}</span>
+            </div>
+          </form>
+        ) : (
+          <div className="account-actions">
+            <form className="add-points-form" onSubmit={(event) => void handleAddPoints(event)}>
+              <label htmlFor="points-to-add">Add points</label>
+              <div className="account-input-row">
+                <input
+                  id="points-to-add"
+                  type="number"
+                  min="1"
+                  max="1000000"
+                  step="1"
+                  required
+                  value={pointsToAdd}
+                  onChange={(event) => setPointsToAdd(event.target.value)}
+                  placeholder="Amount"
+                />
+                <button
+                  className="button button-muted"
+                  type="submit"
+                  disabled={!account || savingAccount || savingHeroChanges}
+                >
+                  {savingAccount ? 'Saving…' : 'Add points'}
+                </button>
+              </div>
+            </form>
+            <div className="upgrade-action">
+              <button
+                className="button button-gold"
+                type="button"
+                disabled={
+                  !account ||
+                  account.nextUpgradeCost === null ||
+                  account.points < account.nextUpgradeCost ||
+                  savingAccount ||
+                  savingHeroChanges
+                }
+                onClick={() => void upgradeAccount()}
+              >
+                {savingAccount
+                  ? 'Saving…'
+                  : !account
+                    ? 'Loading account…'
+                    : account.nextUpgradeCost === null
+                      ? 'Maximum level reached'
+                      : `Upgrade to level ${account.level + 1}`}
+              </button>
+              <span>
+                {account?.nextUpgradeCost === null
+                  ? 'No further upgrades available.'
+                  : account
+                    ? `Costs ${account.nextUpgradeCost} points; cost rises by 2 each level.`
+                    : 'Loading account…'}
+              </span>
+            </div>
+          </div>
+        )}
+        <p className="account-note">
+          Unlocking a hero costs {account?.heroUnlockCost ?? 100} points. Locking a hero does not refund points.
+        </p>
+      </section>
+
+      <section className="progress-planner" aria-labelledby="progress-planner-title">
+        <div className="progress-planner-heading">
+          <div>
+            <p className="eyebrow">PLAN YOUR PROGRESS</p>
+            <h2 id="progress-planner-title">Points needed to finish</h2>
+          </div>
+          <p>Totals include remaining upgrade costs and locked heroes. Available points are subtracted once.</p>
+        </div>
+        <div className="progress-goal-grid">
+          {progressGoals.map((goal) => (
+            <article className="progress-goal-card" key={goal.id}>
+              <h3>{goal.label}</h3>
+              <strong>{goal.totalCost.toLocaleString()} <span>total points</span></strong>
+              <p>{goal.pointsNeeded.toLocaleString()} more points needed after your current balance.</p>
+            </article>
+          ))}
+        </div>
+        <div className="game-planner">
+          <div className="game-planner-heading">
+            <h3>Points earned per game</h3>
+            <p>Enter the rewards shown in your game; each estimate assumes every match has the same result.</p>
+          </div>
+          <form className="game-reward-form" onSubmit={(event) => void saveGameRewards(event)}>
+            <label>
+              Points per win
+              <input
+                type="number"
+                min="0"
+                max="1000000"
+                step="1"
+                required
+                value={gameRewardDraft.pointsPerWin}
+                onChange={(event) => setGameRewardDraft((current) => ({
+                  ...current,
+                  pointsPerWin: event.target.value,
+                }))}
+              />
+            </label>
+            <label>
+              Points per loss
+              <input
+                type="number"
+                min="0"
+                max="1000000"
+                step="1"
+                required
+                value={gameRewardDraft.pointsPerLoss}
+                onChange={(event) => setGameRewardDraft((current) => ({
+                  ...current,
+                  pointsPerLoss: event.target.value,
+                }))}
+              />
+            </label>
+            <label>
+              Average match time (minutes)
+              <input
+                type="number"
+                min="0.1"
+                max="300"
+                step="0.1"
+                required
+                value={gameRewardDraft.averageMatchMinutes}
+                onChange={(event) => setGameRewardDraft((current) => ({
+                  ...current,
+                  averageMatchMinutes: event.target.value,
+                }))}
+              />
+            </label>
+            <button className="button button-muted" type="submit" disabled={savingAccount || savingHeroChanges}>
+              {savingAccount ? 'Saving…' : 'Save game estimates'}
+            </button>
+          </form>
+          <div className="game-estimate-table-wrap">
+            <table className="game-estimate-table">
+              <thead>
+                <tr>
+                  <th scope="col">Goal</th>
+                  <th scope="col">More points needed</th>
+                  <th scope="col">Wins needed</th>
+                  <th scope="col">Losses needed</th>
+                  <th scope="col">Time if all wins</th>
+                  <th scope="col">Time if all losses</th>
+                </tr>
+              </thead>
+              <tbody>
+                {progressGoals.map((goal) => (
+                  <tr key={goal.id}>
+                    <th scope="row">{goal.label}</th>
+                    <td>{goal.pointsNeeded.toLocaleString()}</td>
+                    <td>{displayGamesNeeded(goal.pointsNeeded, Number(gameRewardDraft.pointsPerWin), 'win')}</td>
+                    <td>{displayGamesNeeded(goal.pointsNeeded, Number(gameRewardDraft.pointsPerLoss), 'loss')}</td>
+                    <td>
+                      {displayMatchTime(
+                        goal.pointsNeeded,
+                        Number(gameRewardDraft.pointsPerWin),
+                        Number(gameRewardDraft.averageMatchMinutes),
+                      )}
+                    </td>
+                    <td>
+                      {displayMatchTime(
+                        goal.pointsNeeded,
+                        Number(gameRewardDraft.pointsPerLoss),
+                        Number(gameRewardDraft.averageMatchMinutes),
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="game-reward-note">
+            A reward of 0 means that outcome is not configured. Time estimates use the average match duration and exclude queue and loading time.
+          </p>
+        </div>
+      </section>
+
       <section className="hero-filter-section" aria-labelledby="hero-filter-title">
         <div className="hero-filter-header">
           <div>
@@ -572,10 +1105,10 @@ function App() {
                   className={`hero-unlock-toggle${unlocked ? ' is-unlocked' : ''}`}
                   aria-label={unlocked ? `Lock ${hero.name}` : `Unlock ${hero.name}`}
                   aria-pressed={unlocked}
-                  disabled={savingHeroChanges}
+                  disabled={savingHeroChanges || savingAccount}
                   onClick={() => toggleHeroUnlock(hero)}
                 >
-                  {unlocked ? 'Lock hero' : 'Unlock hero'}
+                  {unlocked ? 'Lock hero' : `Unlock · ${account?.heroUnlockCost ?? 100} pts`}
                 </button>
               </div>
             )
@@ -585,12 +1118,12 @@ function App() {
           <span>
             {pendingHeroUnlockCount === 0
               ? 'Hero lock changes are saved.'
-              : `${pendingHeroUnlockCount} unsaved hero lock change${pendingHeroUnlockCount === 1 ? '' : 's'}`}
+              : `${pendingHeroUnlockCount} unsaved hero lock change${pendingHeroUnlockCount === 1 ? '' : 's'}${pendingHeroUnlockCost > 0 ? ` · ${pendingHeroUnlockCost} points required` : ''}`}
           </span>
           <button
             type="button"
             className="button button-gold hero-save-button"
-            disabled={pendingHeroUnlockCount === 0 || savingHeroChanges}
+            disabled={pendingHeroUnlockCount === 0 || savingHeroChanges || savingAccount}
             onClick={() => void saveHeroUnlocks()}
           >
             {savingHeroChanges ? 'Saving…' : 'Save hero changes'}

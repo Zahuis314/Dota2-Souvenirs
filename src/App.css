@@ -171,6 +171,356 @@
   gap: 8px;
 }
 
+.account-panel {
+  display: grid;
+  gap: 13px;
+  margin: 14px 0 17px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: rgba(25, 21, 33, .78);
+}
+
+.account-panel-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.account-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.account-edit-button {
+  min-height: 32px;
+}
+
+.account-panel-heading h2 {
+  margin: 5px 0 0;
+  color: var(--heading);
+  font-family: var(--serif);
+  font-size: 21px;
+  font-weight: 600;
+}
+
+.account-level-badge {
+  padding: 6px 9px;
+  border: 1px solid var(--gold-dim);
+  border-radius: 3px;
+  color: var(--gold);
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.account-level-badge span {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.account-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid rgba(166, 152, 177, .14);
+  border-radius: 3px;
+  background: rgba(16, 14, 22, .45);
+}
+
+.account-stat {
+  min-height: 65px;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 12px;
+}
+
+.account-stat + .account-stat {
+  border-left: 1px solid rgba(166, 152, 177, .14);
+}
+
+.account-stat > span {
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.account-stat strong {
+  color: var(--heading);
+  font-family: var(--serif);
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.account-stat small {
+  color: #8d8595;
+  font-size: 9px;
+}
+
+.account-actions {
+  display: grid;
+  grid-template-columns: minmax(220px, .75fr) minmax(0, 1.25fr);
+  align-items: end;
+  gap: 12px;
+}
+
+.account-editor {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid rgba(166, 152, 177, .2);
+  border-radius: 3px;
+  background: rgba(16, 14, 22, .45);
+}
+
+.account-editor label,
+.game-reward-form label {
+  display: grid;
+  gap: 6px;
+  color: #c4bdcb;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.account-editor input,
+.game-reward-form input {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 9px;
+  border: 1px solid #393341;
+  border-radius: 3px;
+  outline-color: var(--gold-dim);
+  background: #100e16;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.account-editor input:disabled {
+  color: #77707f;
+  cursor: not-allowed;
+}
+
+.account-editor-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.account-editor-actions > span,
+.game-planner-heading > p,
+.game-reward-note {
+  color: #8d8595;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.progress-planner {
+  display: grid;
+  gap: 14px;
+  margin: 14px 0 17px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: rgba(25, 21, 33, .78);
+}
+
+.progress-planner-heading,
+.game-planner-heading {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.progress-planner-heading h2 {
+  margin: 5px 0 0;
+  color: var(--heading);
+  font-family: var(--serif);
+  font-size: 21px;
+  font-weight: 600;
+}
+
+.progress-planner-heading > p,
+.game-planner-heading > p {
+  max-width: 390px;
+  margin: 0;
+  text-align: right;
+}
+
+.progress-goal-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.progress-goal-card {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid rgba(166, 152, 177, .18);
+  border-radius: 3px;
+  background: rgba(16, 14, 22, .45);
+}
+
+.progress-goal-card h3 {
+  margin: 0 0 10px;
+  color: #d6c9ac;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+.progress-goal-card > strong {
+  color: var(--gold);
+  font-family: var(--serif);
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+}
+
+.progress-goal-card > strong span {
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 9px;
+  font-weight: 500;
+}
+
+.progress-goal-card > p {
+  margin: 6px 0 0;
+  color: #8d8595;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.game-planner {
+  display: grid;
+  gap: 10px;
+  padding-top: 13px;
+  border-top: 1px solid rgba(166, 152, 177, .14);
+}
+
+.game-planner-heading h3 {
+  margin: 0;
+  color: var(--heading);
+  font-family: var(--serif);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.game-reward-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(130px, 190px)) auto;
+  align-items: end;
+  gap: 9px;
+}
+
+.game-reward-form .button {
+  justify-self: start;
+}
+
+.game-estimate-table-wrap {
+  overflow-x: auto;
+  border: 1px solid rgba(166, 152, 177, .14);
+  border-radius: 3px;
+}
+
+.game-estimate-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10px;
+  text-align: left;
+}
+
+.game-estimate-table th,
+.game-estimate-table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid rgba(166, 152, 177, .12);
+  white-space: nowrap;
+}
+
+.game-estimate-table thead th {
+  background: rgba(16, 14, 22, .55);
+  color: #c4bdcb;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+.game-estimate-table tbody th {
+  color: #d6c9ac;
+  font-weight: 700;
+}
+
+.game-estimate-table td {
+  color: #aaa2b1;
+  font-variant-numeric: tabular-nums;
+}
+
+.game-estimate-table tbody tr:last-child th,
+.game-estimate-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.game-reward-note {
+  margin: 0;
+}
+
+.add-points-form {
+  display: grid;
+  gap: 6px;
+}
+
+.add-points-form label {
+  color: #c4bdcb;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.account-input-row {
+  display: flex;
+  gap: 7px;
+}
+
+.account-input-row input {
+  width: 100%;
+  min-width: 0;
+  padding: 0 9px;
+  border: 1px solid #393341;
+  border-radius: 3px;
+  outline-color: var(--gold-dim);
+  background: #100e16;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.upgrade-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.upgrade-action .button {
+  flex-shrink: 0;
+}
+
+.upgrade-action > span,
+.account-note {
+  color: #8d8595;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.account-note {
+  margin: -4px 0 0;
+}
+
 .hero-filter-section {
   margin: 14px 0 17px;
   padding: 14px;
@@ -426,6 +776,11 @@
 
 .button-gold:hover {
   background: #e8c67c;
+}
+
+.button:disabled {
+  cursor: not-allowed;
+  opacity: .58;
 }
 
 .filter-row {
@@ -1027,6 +1382,71 @@
 
   .hero-filter-section {
     padding: 11px;
+  }
+
+  .account-panel {
+    padding: 11px;
+  }
+
+  .account-panel-heading {
+    align-items: flex-start;
+  }
+
+  .account-header-actions {
+    align-items: flex-end;
+    flex-direction: column;
+  }
+
+  .account-editor,
+  .progress-goal-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .progress-planner {
+    padding: 11px;
+  }
+
+  .progress-planner-heading,
+  .game-planner-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .progress-planner-heading > p,
+  .game-planner-heading > p {
+    text-align: left;
+  }
+
+  .game-reward-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .game-reward-form .button {
+    grid-column: 1 / -1;
+  }
+
+  .game-estimate-table {
+    min-width: 720px;
+  }
+
+  .account-stat {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
+    padding: 9px;
+  }
+
+  .account-stat strong {
+    font-size: 18px;
+  }
+
+  .account-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .upgrade-action {
+    align-items: flex-start;
+    flex-direction: column;
   }
 
   .hero-filter-footer {

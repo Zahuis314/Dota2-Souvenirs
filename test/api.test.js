@@ -93,6 +93,12 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
     tier: 'starter',
     iconUrl: '/icons/heroes/arc_warden.png',
   }
+  const secondHero = {
+    id: 'lion',
+    name: 'Lion',
+    tier: 'starter',
+    iconUrl: '/icons/heroes/lion.png',
+  }
   const item = {
     id: 'sample-relic',
     name: 'Sample Relic',
@@ -101,7 +107,7 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
     completed: false,
     sourceData: { mainHeroes: ['arc_warden'], flexHeroes: [] },
   }
-  database.loadCatalog([item], [hero])
+  database.loadCatalog([item], [hero, secondHero])
   const server = createApi(database).listen(0)
   context.after(() => {
     server.close()
@@ -133,17 +139,54 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
   const batchResponse = await fetch(`${baseUrl}/api/heroes/unlocked`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ heroes: [{ id: 'arc_warden', unlocked: true }] }),
+    body: JSON.stringify({
+      heroes: [
+        { id: 'arc_warden', unlocked: true },
+        { id: 'lion', unlocked: true },
+      ],
+    }),
   })
-  assert.equal(batchResponse.status, 200)
-  assert.equal((await batchResponse.json())[0].unlocked, true)
+  assert.equal(batchResponse.status, 409)
+  assert.deepEqual(database.listHeroes().map((entry) => entry.unlocked), [false, false])
+  assert.deepEqual(await batchResponse.json(), {
+    error: 'Not enough points to unlock the selected heroes.',
+    requiredPoints: 200,
+    availablePoints: 1,
+  })
+
+  const pointsResponse = await fetch(`${baseUrl}/api/account/points`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount: 199 }),
+  })
+  assert.equal(pointsResponse.status, 200)
+  assert.equal((await pointsResponse.json()).points, 200)
+
+  const successfulBatch = await fetch(`${baseUrl}/api/heroes/unlocked`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      heroes: [
+        { id: 'arc_warden', unlocked: true },
+        { id: 'lion', unlocked: true },
+      ],
+    }),
+  })
+  assert.equal(successfulBatch.status, 200)
+  const batchResult = await successfulBatch.json()
+  assert.equal(batchResult.heroes.length, 2)
+  assert.equal(batchResult.pointsSpent, 200)
+  assert.equal(batchResult.account.points, 0)
+  assert.equal(batchResult.heroes[0].unlocked, true)
+
   const unlockResponse = await fetch(`${baseUrl}/api/heroes/arc_warden/unlocked`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ unlocked: true }),
   })
   assert.equal(unlockResponse.status, 200)
-  assert.equal((await unlockResponse.json()).unlocked, true)
+  assert.equal((await unlockResponse.json()).hero.unlocked, true)
+  assert.equal(database.getAccount().points, 0)
   const unlockedSouvenir = await fetch(`${baseUrl}/api/souvenirs`).then((response) => response.json())
   assert.equal(unlockedSouvenir[0].heroes[0].unlocked, true)
 
@@ -156,7 +199,8 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
     body: JSON.stringify({ unlocked: false }),
   })
   assert.equal(lockResponse.status, 200)
-  assert.equal((await lockResponse.json()).unlocked, false)
+  assert.equal((await lockResponse.json()).hero.unlocked, false)
+  assert.equal(database.getAccount().points, 0)
 
   const invalidResponse = await fetch(`${baseUrl}/api/heroes/arc_warden/unlocked`, {
     method: 'PUT',
@@ -170,4 +214,170 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
     body: JSON.stringify({ unlocked: true }),
   })
   assert.equal(missingResponse.status, 404)
+})
+
+test('account points fund upgrades with rising costs and enforce the level cap', async (context) => {
+  const database = createDatabase(':memory:')
+  const server = createApi(database).listen(0)
+  context.after(() => {
+    server.close()
+    database.close()
+  })
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const baseUrl = `http://127.0.0.1:${address.port}`
+
+  const initialAccount = await fetch(`${baseUrl}/api/account`).then((response) => response.json())
+  assert.deepEqual(initialAccount, {
+    level: 34,
+    points: 1,
+    nextUpgradeCost: 88,
+    maxLevel: 80,
+    heroUnlockCost: 100,
+    pointsPerWin: 0,
+    pointsPerLoss: 0,
+    averageMatchMinutes: 40,
+  })
+
+  const insufficientUpgrade = await fetch(`${baseUrl}/api/account/upgrade`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+  assert.equal(insufficientUpgrade.status, 409)
+
+  const invalidPoints = await fetch(`${baseUrl}/api/account/points`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount: 1.5 }),
+  })
+  assert.equal(invalidPoints.status, 400)
+
+  const addPointsResponse = await fetch(`${baseUrl}/api/account/points`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount: 87 }),
+  })
+  assert.equal(addPointsResponse.status, 200)
+  assert.equal((await addPointsResponse.json()).points, 88)
+
+  const firstUpgrade = await fetch(`${baseUrl}/api/account/upgrade`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+  assert.equal(firstUpgrade.status, 200)
+  assert.deepEqual(await firstUpgrade.json(), {
+    account: {
+      level: 35,
+      points: 0,
+      nextUpgradeCost: 90,
+      maxLevel: 80,
+      heroUnlockCost: 100,
+      pointsPerWin: 0,
+      pointsPerLoss: 0,
+      averageMatchMinutes: 40,
+    },
+    cost: 88,
+  })
+
+  await fetch(`${baseUrl}/api/account/points`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount: 1000000 }),
+  })
+  for (let level = 35; level < 80; level += 1) {
+    const response = await fetch(`${baseUrl}/api/account/upgrade`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    assert.equal(response.status, 200)
+  }
+  const maxLevelAccount = await fetch(`${baseUrl}/api/account`).then((response) => response.json())
+  assert.equal(maxLevelAccount.level, 80)
+  assert.equal(maxLevelAccount.nextUpgradeCost, null)
+
+  const maxLevelUpgrade = await fetch(`${baseUrl}/api/account/upgrade`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+  assert.equal(maxLevelUpgrade.status, 409)
+})
+
+test('account settings and game reward assumptions can be saved', async (context) => {
+  const database = createDatabase(':memory:')
+  const server = createApi(database).listen(0)
+  context.after(() => {
+    server.close()
+    database.close()
+  })
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  const baseUrl = `http://127.0.0.1:${address.port}`
+
+  const updateAccount = await fetch(`${baseUrl}/api/account`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ level: 36, points: 250, nextUpgradeCost: 123 }),
+  })
+  assert.equal(updateAccount.status, 200)
+  assert.deepEqual(await updateAccount.json(), {
+    level: 36,
+    points: 250,
+    nextUpgradeCost: 123,
+    maxLevel: 80,
+    heroUnlockCost: 100,
+    pointsPerWin: 0,
+    pointsPerLoss: 0,
+    averageMatchMinutes: 40,
+  })
+
+  const manualUpgrade = await fetch(`${baseUrl}/api/account/upgrade`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  })
+  assert.equal(manualUpgrade.status, 200)
+  assert.deepEqual(await manualUpgrade.json(), {
+    account: {
+      level: 37,
+      points: 127,
+      nextUpgradeCost: 125,
+      maxLevel: 80,
+      heroUnlockCost: 100,
+      pointsPerWin: 0,
+      pointsPerLoss: 0,
+      averageMatchMinutes: 40,
+    },
+    cost: 123,
+  })
+
+  const updateRewards = await fetch(`${baseUrl}/api/account/game-rewards`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pointsPerWin: 35, pointsPerLoss: 12, averageMatchMinutes: 42.5 }),
+  })
+  assert.equal(updateRewards.status, 200)
+  const account = await updateRewards.json()
+  assert.equal(account.pointsPerWin, 35)
+  assert.equal(account.pointsPerLoss, 12)
+  assert.equal(account.averageMatchMinutes, 42.5)
+
+  const invalidRewards = await fetch(`${baseUrl}/api/account/game-rewards`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pointsPerWin: -1, pointsPerLoss: 12, averageMatchMinutes: 42.5 }),
+  })
+  assert.equal(invalidRewards.status, 400)
+
+  const invalidMatchTime = await fetch(`${baseUrl}/api/account/game-rewards`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pointsPerWin: 35, pointsPerLoss: 12, averageMatchMinutes: 0 }),
+  })
+  assert.equal(invalidMatchTime.status, 400)
 })

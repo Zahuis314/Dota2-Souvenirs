@@ -1,5 +1,12 @@
 import Database from 'better-sqlite3'
 
+const MAX_ACCOUNT_LEVEL = 80
+const INITIAL_ACCOUNT_LEVEL = 34
+const INITIAL_POINTS = 1
+const INITIAL_UPGRADE_COST = 88
+const UPGRADE_COST_INCREMENT = 2
+const HERO_UNLOCK_COST = 100
+
 export function createDatabase(filename) {
   const db = new Database(filename)
   db.pragma('journal_mode = WAL')
@@ -42,6 +49,32 @@ export function createDatabase(filename) {
   if (!heroColumns.has('unlocked')) {
     db.exec('ALTER TABLE heroes ADD COLUMN unlocked INTEGER NOT NULL DEFAULT 0 CHECK (unlocked IN (0, 1))')
   }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS account_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      level INTEGER NOT NULL CHECK (level BETWEEN 0 AND ${MAX_ACCOUNT_LEVEL}),
+      points INTEGER NOT NULL CHECK (points >= 0),
+      next_upgrade_cost INTEGER,
+      points_per_win INTEGER NOT NULL DEFAULT 0 CHECK (points_per_win >= 0),
+      points_per_loss INTEGER NOT NULL DEFAULT 0 CHECK (points_per_loss >= 0),
+      average_match_minutes REAL NOT NULL DEFAULT 40 CHECK (average_match_minutes > 0)
+    );
+    INSERT OR IGNORE INTO account_state (id, level, points)
+    VALUES (1, ${INITIAL_ACCOUNT_LEVEL}, ${INITIAL_POINTS});
+  `)
+  const accountColumns = new Set(db.pragma('table_info(account_state)').map((column) => column.name))
+  if (!accountColumns.has('next_upgrade_cost')) {
+    db.exec('ALTER TABLE account_state ADD COLUMN next_upgrade_cost INTEGER')
+  }
+  if (!accountColumns.has('points_per_win')) {
+    db.exec('ALTER TABLE account_state ADD COLUMN points_per_win INTEGER NOT NULL DEFAULT 0 CHECK (points_per_win >= 0)')
+  }
+  if (!accountColumns.has('points_per_loss')) {
+    db.exec('ALTER TABLE account_state ADD COLUMN points_per_loss INTEGER NOT NULL DEFAULT 0 CHECK (points_per_loss >= 0)')
+  }
+  if (!accountColumns.has('average_match_minutes')) {
+    db.exec('ALTER TABLE account_state ADD COLUMN average_match_minutes REAL NOT NULL DEFAULT 40 CHECK (average_match_minutes > 0)')
+  }
 
   const readItem = (row) => {
     if (!row) return null
@@ -81,6 +114,33 @@ export function createDatabase(filename) {
     WHERE id = ?
   `)
   const saveHeroUnlock = db.prepare('UPDATE heroes SET unlocked = ? WHERE id = ?')
+  const selectAccount = db.prepare(`
+    SELECT
+      level,
+      points,
+      next_upgrade_cost AS nextUpgradeCost,
+      points_per_win AS pointsPerWin,
+      points_per_loss AS pointsPerLoss,
+      average_match_minutes AS averageMatchMinutes
+    FROM account_state
+    WHERE id = 1
+  `)
+  const saveAccountPoints = db.prepare('UPDATE account_state SET points = ? WHERE id = 1')
+  const saveAccountSettings = db.prepare(`
+    UPDATE account_state
+    SET level = ?, points = ?, next_upgrade_cost = ?
+    WHERE id = 1
+  `)
+  const saveGameRewards = db.prepare(`
+    UPDATE account_state
+    SET points_per_win = ?, points_per_loss = ?, average_match_minutes = ?
+    WHERE id = 1
+  `)
+  const upgradeAccountRow = db.prepare(`
+    UPDATE account_state
+    SET level = level + 1, points = points - ?, next_upgrade_cost = ?
+    WHERE id = 1
+  `)
   const existingItem = db.prepare('SELECT 1 FROM souvenirs WHERE id = ?')
   const saveItem = db.prepare(`
     INSERT INTO souvenirs (id, name, category, description, completed, source_data)
@@ -135,15 +195,90 @@ export function createDatabase(filename) {
 
   function setHeroesUnlocked(updates) {
     return db.transaction((records) => {
-      if (records.some(({ id }) => !selectHero.get(id))) return null
+      const currentHeroes = records.map(({ id }) => selectHero.get(id))
+      if (currentHeroes.some((hero) => !hero)) return { status: 'not_found' }
+      const pointsSpent = currentHeroes.reduce(
+        (total, hero, index) => total + (!hero.unlocked && records[index].unlocked ? HERO_UNLOCK_COST : 0),
+        0,
+      )
+      const currentAccount = selectAccount.get()
+      if (currentAccount.points < pointsSpent) {
+        return {
+          status: 'insufficient_points',
+          requiredPoints: pointsSpent,
+          availablePoints: currentAccount.points,
+        }
+      }
       for (const { id, unlocked } of records) {
         saveHeroUnlock.run(Number(unlocked), id)
       }
-      return records.map(({ id }) => {
+      if (pointsSpent > 0) saveAccountPoints.run(currentAccount.points - pointsSpent)
+      const heroes = records.map(({ id }) => {
         const hero = selectHero.get(id)
         return { ...hero, unlocked: Boolean(hero.unlocked) }
       })
+      return { status: 'saved', heroes, account: getAccount(), pointsSpent }
     })(updates)
+  }
+
+  function getAccount() {
+    const account = selectAccount.get()
+    const nextUpgradeCost = account.level >= MAX_ACCOUNT_LEVEL
+      ? null
+      : account.nextUpgradeCost ?? INITIAL_UPGRADE_COST + (account.level - INITIAL_ACCOUNT_LEVEL) * UPGRADE_COST_INCREMENT
+    return {
+      ...account,
+      nextUpgradeCost,
+      maxLevel: MAX_ACCOUNT_LEVEL,
+      heroUnlockCost: HERO_UNLOCK_COST,
+    }
+  }
+
+  function setAccount({ level, points, nextUpgradeCost }) {
+    return db.transaction(() => {
+      saveAccountSettings.run(level, points, nextUpgradeCost)
+      return getAccount()
+    })()
+  }
+
+  function setGameRewards({ pointsPerWin, pointsPerLoss, averageMatchMinutes }) {
+    return db.transaction(() => {
+      saveGameRewards.run(pointsPerWin, pointsPerLoss, averageMatchMinutes)
+      return getAccount()
+    })()
+  }
+
+  function addPoints(amount) {
+    return db.transaction((points) => {
+      const account = selectAccount.get()
+      const updatedPoints = account.points + points
+      if (!Number.isSafeInteger(updatedPoints)) return null
+      saveAccountPoints.run(updatedPoints)
+      return getAccount()
+    })(amount)
+  }
+
+  function upgradeAccount() {
+    return db.transaction(() => {
+      const account = selectAccount.get()
+      if (account.level >= MAX_ACCOUNT_LEVEL) {
+        return { status: 'max_level', account: getAccount() }
+      }
+      const currentAccount = getAccount()
+      const cost = currentAccount.nextUpgradeCost
+      if (account.points < cost) {
+        return {
+          status: 'insufficient_points',
+          requiredPoints: cost,
+          availablePoints: account.points,
+        }
+      }
+      const nextUpgradeCost = account.level + 1 >= MAX_ACCOUNT_LEVEL
+        ? null
+        : cost + UPGRADE_COST_INCREMENT
+      upgradeAccountRow.run(cost, nextUpgradeCost)
+      return { status: 'upgraded', account: getAccount(), cost }
+    })()
   }
 
   function attachHeroes(items) {
@@ -179,9 +314,14 @@ export function createDatabase(filename) {
         .map((hero) => ({ ...hero, unlocked: Boolean(hero.unlocked) }))
     },
     setHeroUnlocked(id, unlocked) {
-      return setHeroesUnlocked([{ id, unlocked }])?.[0] ?? null
+      return setHeroesUnlocked([{ id, unlocked }])
     },
     setHeroesUnlocked,
+    getAccount,
+    setAccount,
+    setGameRewards,
+    addPoints,
+    upgradeAccount,
     setCompletion(id, completed) {
       const result = db
         .prepare('UPDATE souvenirs SET completed = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
