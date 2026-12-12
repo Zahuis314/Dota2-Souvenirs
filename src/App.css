@@ -1834,7 +1834,6 @@
 }
 
 .hero-progress-list,
-.goal-row,
 .history-row,
 .sequence-row,
 .item-meta-row,
@@ -1855,7 +1854,6 @@
   grid-column: 1 / -1;
 }
 
-.goal-row,
 .history-row,
 .sequence-row {
   grid-template-columns: 1fr auto;
@@ -1863,7 +1861,6 @@
   border-bottom: 1px solid rgba(166, 152, 177, .12);
 }
 
-.goal-row small,
 .history-row small,
 .sequence-row small {
   grid-column: 1 / -1;

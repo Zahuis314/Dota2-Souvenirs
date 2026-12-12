@@ -10,7 +10,6 @@ type Profile = { id: string; name: string; active: boolean }
 type ItemMeta = { wishlist: boolean; priority: Priority; notes: string; group: string }
 type HeroMeta = { heroId: string; group: string; notes: string }
 type FilterPreset = { id: string; name: string; filters: AdvancedFilters }
-type CollectionGoal = { id: string; label: string; target: number; category: string; deadline: string }
 type SessionLog = {
   id: string
   createdAt: string
@@ -29,7 +28,6 @@ type Snapshot = {
   completed: number
   total: number
 }
-type ServerGoal = { id: string; name: string; targetCount: number; category: string; deadline: string | null }
 type ServerSession = {
   id: string
   startedAt: string
@@ -52,14 +50,6 @@ type ServerRuleProfile = {
   pointsPerWin: number
   pointsPerLoss: number
   averageMatchMinutes: number
-}
-type ActivityEntry = {
-  id: number
-  action: string
-  entityType: string
-  entityId: string
-  details: Record<string, unknown>
-  createdAt: string
 }
 type UiPreferences = {
   theme: 'dark' | 'light' | 'contrast'
@@ -154,7 +144,6 @@ export default function CollectionTools({
   const [metadata, setMetadata] = usePersistentState<Record<string, ItemMeta>>('ledger:item-meta', {})
   const [heroMetadata, setHeroMetadata] = useState<Record<string, HeroMeta>>({})
   const [presets, setPresets] = usePersistentState<FilterPreset[]>('ledger:filter-presets', [])
-  const [goals, setGoals] = usePersistentState<CollectionGoal[]>('ledger:goals', [])
   const [sessions, setSessions] = usePersistentState<SessionLog[]>('ledger:sessions', [])
   const [ruleProfiles, setRuleProfiles] = usePersistentState<RuleProfile[]>('ledger:profiles', [])
   const [snapshots, setSnapshots] = usePersistentState<Snapshot[]>('ledger:snapshots', [])
@@ -165,7 +154,6 @@ export default function CollectionTools({
   const [viewMode, setViewMode] = usePersistentState<ViewMode>('ledger:view-mode', 'cards')
   const [activePanel, setActivePanel] = useState('overview')
   const [presetName, setPresetName] = useState('')
-  const [goalDraft, setGoalDraft] = useState({ label: '', target: '', category: '', deadline: '' })
   const [sessionDraft, setSessionDraft] = useState({
     outcome: 'win' as 'win' | 'loss',
     minutes: '40',
@@ -184,7 +172,6 @@ export default function CollectionTools({
   const [importResolution, setImportResolution] = useState<'skip' | 'overwrite' | 'merge'>('skip')
   const [catalogDiff, setCatalogDiff] = useState<{ added: number; removed: number; changed: number } | null>(null)
   const [integrity, setIntegrity] = useState<string[]>([])
-  const [activity, setActivity] = useState<ActivityEntry[]>([])
 
   const metaFor = useCallback((id: string): ItemMeta => metadata[id] ?? {
     wishlist: false,
@@ -224,15 +211,13 @@ export default function CollectionTools({
     Promise.all([
       apiRequest<Profile[]>('/api/profiles'),
       apiRequest<Array<{ souvenirId: string; wishlist: boolean; priority: number; notes: string; group: string }>>('/api/preferences'),
-      apiRequest<ServerGoal[]>('/api/goals'),
       apiRequest<ServerSession[]>('/api/sessions'),
       apiRequest<ServerSnapshot[]>('/api/account/snapshots'),
       apiRequest<FilterPreset[]>('/api/filter-presets'),
       apiRequest<ServerRuleProfile[]>('/api/point-rule-profiles'),
       apiRequest<{ preferences: UiPreferences }>('/api/ui-preferences'),
-      apiRequest<ActivityEntry[]>('/api/activity'),
       apiRequest<HeroMeta[]>('/api/heroes/preferences'),
-    ]).then(([serverProfiles, serverPreferences, serverGoals, serverSessions, serverSnapshots, serverPresets, serverRuleProfiles, serverUi, serverActivity, serverHeroPreferences]) => {
+    ]).then(([serverProfiles, serverPreferences, serverSessions, serverSnapshots, serverPresets, serverRuleProfiles, serverUi, serverHeroPreferences]) => {
       if (!active) return
       setProfiles(serverProfiles)
       setMetadata(Object.fromEntries(serverPreferences.map((item) => [item.souvenirId, {
@@ -241,13 +226,6 @@ export default function CollectionTools({
         notes: item.notes,
         group: item.group,
       }])))
-      setGoals(serverGoals.map((goal) => ({
-        id: goal.id,
-        label: goal.name,
-        target: goal.targetCount,
-        category: goal.category,
-        deadline: goal.deadline ?? '',
-      })))
       setSessions(serverSessions.map((session) => ({
         id: session.id,
         createdAt: session.startedAt,
@@ -266,7 +244,6 @@ export default function CollectionTools({
         total: snapshot.metadata.total ?? 0,
       })))
       setPresets(serverPresets)
-      setActivity(serverActivity)
       setHeroMetadata(Object.fromEntries(serverHeroPreferences.map((item) => [item.heroId, item])))
       setRuleProfiles(serverRuleProfiles.map((profile) => ({
         id: profile.id,
@@ -282,7 +259,7 @@ export default function CollectionTools({
     return () => {
       active = false
     }
-  }, [setGoals, setMetadata, setPreferences, setPresets, setRuleProfiles, setSessions, setSnapshots])
+  }, [setMetadata, setPreferences, setPresets, setRuleProfiles, setSessions, setSnapshots])
 
   useEffect(() => {
     const root = document.documentElement
@@ -420,13 +397,6 @@ export default function CollectionTools({
         minutes: Math.ceil(nextUpgradePoints / Math.max(1, account.pointsPerWin)) * account.averageMatchMinutes,
       }
     : { wins: 0, losses: 0, minutes: 0 }
-  const goalProgress = (goal: CollectionGoal) => {
-    const matching = goal.category
-      ? souvenirs.filter((item) => (item.primaryCategory || item.category) === goal.category)
-      : souvenirs
-    return matching.filter((item) => item.completed).length
-  }
-
   const applyPreset = (preset: FilterPreset) => setFilters(preset.filters)
   const savePreset = () => {
     if (!presetName.trim()) return
@@ -438,25 +408,6 @@ export default function CollectionTools({
       body: JSON.stringify(preset),
     }).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save the preset.'))
     setPresetName('')
-  }
-  const saveGoal = (event: FormEvent) => {
-    event.preventDefault()
-    const target = Number(goalDraft.target)
-    if (!goalDraft.label.trim() || !Number.isInteger(target) || target < 1) return
-    const goal = { id: crypto.randomUUID(), ...goalDraft, target }
-    setGoals((current) => [...current, goal])
-    void apiRequest('/api/goals', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: goal.id,
-        name: goal.label,
-        targetCount: goal.target,
-        category: goal.category,
-        deadline: goal.deadline || null,
-      }),
-    }).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save the goal.'))
-    setGoalDraft({ label: '', target: '', category: '', deadline: '' })
   }
   const logSession = (event: FormEvent) => {
     event.preventDefault()
@@ -745,7 +696,6 @@ export default function CollectionTools({
   const panels = [
     ['overview', 'Dashboard'],
     ['search', 'Search'],
-    ['planning', 'Planning'],
     ['heroes', 'Heroes'],
     ['sessions', 'Sessions'],
     ['points', 'Points'],
@@ -792,38 +742,11 @@ export default function CollectionTools({
             </div>
           </article>
           <article className="workspace-card">
-            <h3>Goals</h3>
-            {goals.length === 0 ? <p>No goals yet.</p> : goals.map((goal) => (
-              <div className="goal-row" key={goal.id}>
-                <span>{goal.label}{goal.category ? ` · ${goal.category}` : ''}</span>
-                <strong>{Math.min(goalProgress(goal), goal.target)}/{goal.target}</strong>
-                {goal.deadline && <small>{goal.deadline}</small>}
-              </div>
-            ))}
-            <form className="inline-form" onSubmit={saveGoal}>
-              <input aria-label="Goal name" value={goalDraft.label} onChange={(event) => setGoalDraft({ ...goalDraft, label: event.target.value })} placeholder="Goal name" />
-              <input aria-label="Target count" type="number" min="1" value={goalDraft.target} onChange={(event) => setGoalDraft({ ...goalDraft, target: event.target.value })} placeholder="Target" />
-              <input aria-label="Category" value={goalDraft.category} onChange={(event) => setGoalDraft({ ...goalDraft, category: event.target.value })} placeholder="Category (optional)" />
-              <input aria-label="Deadline" type="date" value={goalDraft.deadline} onChange={(event) => setGoalDraft({ ...goalDraft, deadline: event.target.value })} />
-              <button className="button button-muted" type="submit">Add goal</button>
-            </form>
-          </article>
-          <article className="workspace-card">
             <h3>Recommendations</h3>
             {recommendations.map((item) => (
               <button className="recommendation" key={item.id} type="button" onClick={() => onOpenDetail(item)}>
                 <span>{item.name}</span><small>{item.heroes.map((hero) => hero.name).join(', ')}</small>
               </button>
-            ))}
-          </article>
-          <article className="workspace-card">
-            <h3>Collection history</h3>
-            {activity.slice(0, 8).map((entry) => (
-              <div className="history-row" key={entry.id}>
-                <strong>{entry.action} · {entry.entityType}</strong>
-                <span>{entry.entityId || 'Account'}</span>
-                <small>{formatDate(entry.createdAt)}</small>
-              </div>
             ))}
           </article>
         </div>

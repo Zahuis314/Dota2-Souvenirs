@@ -152,6 +152,10 @@ test('profiles and per-profile planning data persist with validation and audit h
   assert.equal((await fetch(`${baseUrl}/api/point-rule-profiles`).then((response) => response.json())).length, 1)
   const history = await fetch(`${baseUrl}/api/activity`).then((response) => response.json())
   assert.ok(history.some((entry) => entry.entityType === 'game_session'))
+
+  const deleteGoalResponse = await fetch(`${baseUrl}/api/goals/complete-trinkets`, { method: 'DELETE' })
+  assert.equal(deleteGoalResponse.status, 200)
+  assert.deepEqual(await fetch(`${baseUrl}/api/goals`).then((response) => response.json()), [])
 })
 
 test('backup restore, exports, integrity, validation, and catalog diff work', async (context) => {
