@@ -11,6 +11,10 @@ Point history records additions, manual adjustments, upgrades, hero unlocks, and
 
 The progress planner totals the points needed for remaining upgrades, currently locked heroes, and both goals together, subtracting the available balance once. Enter and save the actual point rewards for wins and losses to see game-count and total match-time estimates. The average match time defaults to an editable 40-minute estimate; time totals exclude queue and loading time. Reward values default to 0 until configured, and estimates assume every game has the same outcome. Account values and game settings persist in SQLite.
 
+The Collection Workspace adds a dashboard, hero completion view, recommendations, goals, advanced filtering and saved presets, sorting, card/compact/table views, bulk completion, wishlist/priority/group/notes, souvenir details, hero planning and comparisons, game-session logging, point projections and snapshots, point-rule profiles, profiles, persistent UI preferences, keyboard shortcuts, themes, accessibility options, and collection/activity history.
+
+The Data tools panel validates the catalog and database, compares the bundled catalog, previews and applies imports with conflict resolution, creates full backups, restores them, and exports catalog and point data. All local application data is stored in SQLite. Cloud synchronization is intentionally not included.
+
 ## Run locally
 
 ```sh

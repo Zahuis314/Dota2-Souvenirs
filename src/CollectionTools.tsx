@@ -1,0 +1,898 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { ChangeEvent, FormEvent } from 'react'
+import { apiRequest, csvCell, downloadText, usePersistentState } from './collectionStorage'
+import type { Account, Hero, PointTransaction, Souvenir } from './types'
+
+type ViewMode = 'cards' | 'compact' | 'table'
+type SortMode = 'name' | 'category' | 'completion' | 'priority'
+type Priority = 'none' | 'low' | 'medium' | 'high'
+type Profile = { id: string; name: string; active: boolean }
+type ItemMeta = { wishlist: boolean; priority: Priority; notes: string; group: string }
+type FilterPreset = { id: string; name: string; filters: AdvancedFilters }
+type CollectionGoal = { id: string; label: string; target: number; deadline: string }
+type SessionLog = {
+  id: string
+  createdAt: string
+  outcome: 'win' | 'loss'
+  minutes: number
+  points: number
+  note: string
+}
+type RuleProfile = { id: string; name: string; win: number; loss: number; minutes: number }
+type Snapshot = { id: string; createdAt: string; points: number; completed: number; total: number }
+type ServerGoal = { id: string; name: string; targetCount: number; deadline: string | null }
+type ServerSession = {
+  id: string
+  startedAt: string
+  durationMinutes: number
+  pointsEarned: number
+  result: string
+  notes: string
+}
+type ServerSnapshot = {
+  id: string
+  capturedAt: string
+  points: number
+  metadata: { completed?: number; total?: number }
+}
+type ServerRuleProfile = {
+  id: string
+  name: string
+  pointsPerWin: number
+  pointsPerLoss: number
+  averageMatchMinutes: number
+}
+type ActivityEntry = {
+  id: number
+  action: string
+  entityType: string
+  entityId: string
+  details: Record<string, unknown>
+  createdAt: string
+}
+type UiPreferences = {
+  theme: 'dark' | 'light' | 'contrast'
+  compact: boolean
+  reducedMotion: boolean
+  largeText: boolean
+  notifications: boolean
+}
+type AdvancedFilters = {
+  query: string
+  status: 'all' | 'completed' | 'incomplete'
+  availability: 'all' | 'exclusive' | 'shared'
+  hero: string
+  category: string
+  tag: string
+  wishlist: 'all' | 'yes' | 'no'
+  priority: Priority | 'all'
+  sort: SortMode
+}
+
+const EMPTY_FILTERS: AdvancedFilters = {
+  query: '',
+  status: 'all',
+  availability: 'all',
+  hero: '',
+  category: '',
+  tag: '',
+  wishlist: 'all',
+  priority: 'all',
+  sort: 'name',
+}
+
+const DEFAULT_PREFS: UiPreferences = {
+  theme: 'dark',
+  compact: false,
+  reducedMotion: false,
+  largeText: false,
+  notifications: true,
+}
+
+const priorityRank: Record<Priority, number> = { none: 0, low: 1, medium: 2, high: 3 }
+
+function formatDate(value: string) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
+}
+
+function readFile(file: File) {
+  return file.text()
+}
+
+export default function CollectionTools({
+  souvenirs,
+  heroes,
+  account,
+  transactions,
+  baseItems,
+  onVisibleChange,
+  onViewModeChange,
+  selectedIds,
+  onToggleSelected,
+  onOpenDetail,
+  onBulkCompletion,
+  onNotify,
+  onAccountRefresh,
+}: {
+  souvenirs: Souvenir[]
+  heroes: Hero[]
+  account: Account | null
+  transactions: PointTransaction[]
+  baseItems: Souvenir[]
+  onVisibleChange: (items: Souvenir[]) => void
+  onViewModeChange: (mode: ViewMode) => void
+  selectedIds: Set<string>
+  onToggleSelected: (id: string) => void
+  onOpenDetail: (item: Souvenir) => void
+  onBulkCompletion: (completed: boolean) => void
+  onNotify: (message: string) => void
+  onAccountRefresh: () => void
+}) {
+  const [metadata, setMetadata] = usePersistentState<Record<string, ItemMeta>>('ledger:item-meta', {})
+  const [presets, setPresets] = usePersistentState<FilterPreset[]>('ledger:filter-presets', [])
+  const [goals, setGoals] = usePersistentState<CollectionGoal[]>('ledger:goals', [])
+  const [sessions, setSessions] = usePersistentState<SessionLog[]>('ledger:sessions', [])
+  const [ruleProfiles, setRuleProfiles] = usePersistentState<RuleProfile[]>('ledger:profiles', [])
+  const [snapshots, setSnapshots] = usePersistentState<Snapshot[]>('ledger:snapshots', [])
+  const [preferences, setPreferences] = usePersistentState<UiPreferences>('ledger:preferences', DEFAULT_PREFS)
+  const [profiles, setProfiles] = useState<Profile[]>([])
+  const [accountProfileDraft, setAccountProfileDraft] = useState({ id: '', name: '' })
+  const [filters, setFilters] = useState<AdvancedFilters>(EMPTY_FILTERS)
+  const [viewMode, setViewMode] = useState<ViewMode>('cards')
+  const [activePanel, setActivePanel] = useState('overview')
+  const [presetName, setPresetName] = useState('')
+  const [goalDraft, setGoalDraft] = useState({ label: '', target: '', deadline: '' })
+  const [sessionDraft, setSessionDraft] = useState({ outcome: 'win' as 'win' | 'loss', minutes: '40', note: '' })
+  const [profileDraft, setProfileDraft] = useState({ name: '', win: '0', loss: '0', minutes: '40' })
+  const [historyFilter, setHistoryFilter] = useState('all')
+  const [historyDirection, setHistoryDirection] = useState('all')
+  const [historySearch, setHistorySearch] = useState('')
+  const [compareIds, setCompareIds] = useState<string[]>([])
+  const [selectedGroup, setSelectedGroup] = useState('')
+  const [dataMessage, setDataMessage] = useState('')
+  const [preview, setPreview] = useState<{ count: number; sample: string[] } | null>(null)
+  const [previewSource, setPreviewSource] = useState<{ source: string; format: 'json' | 'csv' } | null>(null)
+  const [importResolution, setImportResolution] = useState<'skip' | 'overwrite' | 'merge'>('skip')
+  const [catalogDiff, setCatalogDiff] = useState<{ added: number; removed: number; changed: number } | null>(null)
+  const [integrity, setIntegrity] = useState<string[]>([])
+  const [activity, setActivity] = useState<ActivityEntry[]>([])
+
+  const metaFor = useCallback((id: string): ItemMeta => metadata[id] ?? {
+    wishlist: false,
+    priority: 'none',
+    notes: '',
+    group: '',
+  }, [metadata])
+
+  const updateMeta = (id: string, patch: Partial<ItemMeta>) => {
+    setMetadata((current) => ({ ...current, [id]: { ...metaFor(id), ...patch } }))
+    const next = { ...metaFor(id), ...patch }
+    void apiRequest(`/api/souvenirs/${encodeURIComponent(id)}/preferences`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        wishlist: next.wishlist,
+        priority: priorityRank[next.priority],
+        notes: next.notes,
+        group: next.group,
+      }),
+    }).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save souvenir preferences.'))
+  }
+
+  useEffect(() => {
+    let active = true
+    Promise.all([
+      apiRequest<Profile[]>('/api/profiles'),
+      apiRequest<Array<{ souvenirId: string; wishlist: boolean; priority: number; notes: string; group: string }>>('/api/preferences'),
+      apiRequest<ServerGoal[]>('/api/goals'),
+      apiRequest<ServerSession[]>('/api/sessions'),
+      apiRequest<ServerSnapshot[]>('/api/account/snapshots'),
+      apiRequest<FilterPreset[]>('/api/filter-presets'),
+      apiRequest<ServerRuleProfile[]>('/api/point-rule-profiles'),
+      apiRequest<{ preferences: UiPreferences }>('/api/ui-preferences'),
+      apiRequest<ActivityEntry[]>('/api/activity'),
+    ]).then(([serverProfiles, serverPreferences, serverGoals, serverSessions, serverSnapshots, serverPresets, serverRuleProfiles, serverUi, serverActivity]) => {
+      if (!active) return
+      setProfiles(serverProfiles)
+      setMetadata(Object.fromEntries(serverPreferences.map((item) => [item.souvenirId, {
+        wishlist: item.wishlist,
+        priority: (['none', 'low', 'medium', 'high'] as const)[Math.min(item.priority, 3)],
+        notes: item.notes,
+        group: item.group,
+      }])))
+      setGoals(serverGoals.map((goal) => ({
+        id: goal.id,
+        label: goal.name,
+        target: goal.targetCount,
+        deadline: goal.deadline ?? '',
+      })))
+      setSessions(serverSessions.map((session) => ({
+        id: session.id,
+        createdAt: session.startedAt,
+        outcome: session.result === 'loss' ? 'loss' : 'win',
+        minutes: session.durationMinutes,
+        points: session.pointsEarned,
+        note: session.notes,
+      })))
+      setSnapshots(serverSnapshots.map((snapshot) => ({
+        id: snapshot.id,
+        createdAt: snapshot.capturedAt,
+        points: snapshot.points,
+        completed: snapshot.metadata.completed ?? 0,
+        total: snapshot.metadata.total ?? 0,
+      })))
+      setPresets(serverPresets)
+      setActivity(serverActivity)
+      setRuleProfiles(serverRuleProfiles.map((profile) => ({
+        id: profile.id,
+        name: profile.name,
+        win: profile.pointsPerWin,
+        loss: profile.pointsPerLoss,
+        minutes: profile.averageMatchMinutes,
+      })))
+      if (serverUi.preferences.theme) setPreferences(serverUi.preferences)
+    }).catch((error: unknown) => {
+      if (active) setDataMessage(error instanceof Error ? error.message : 'Could not load saved collection data.')
+    })
+    return () => {
+      active = false
+    }
+  }, [setGoals, setMetadata, setPreferences, setPresets, setRuleProfiles, setSessions, setSnapshots])
+
+  useEffect(() => {
+    const root = document.documentElement
+    root.dataset.theme = preferences.theme
+    root.dataset.compact = String(preferences.compact)
+    root.dataset.reducedMotion = String(preferences.reducedMotion)
+    root.dataset.largeText = String(preferences.largeText)
+  }, [preferences])
+
+  useEffect(() => {
+    onViewModeChange(viewMode)
+  }, [onViewModeChange, viewMode])
+
+  useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      if ((event.target as HTMLElement)?.matches('input, textarea, select')) return
+      if (event.key === '/') {
+        event.preventDefault()
+        document.querySelector<HTMLInputElement>('#advanced-search')?.focus()
+      } else if (event.key.toLowerCase() === 'b') {
+        setActivePanel('overview')
+      } else if (event.key.toLowerCase() === 'd') {
+        setActivePanel('data')
+      } else if (event.key.toLowerCase() === 'n') {
+        setActivePanel('sessions')
+      } else if (event.key === 'Escape') {
+        setCompareIds([])
+      }
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [])
+
+  const categories = useMemo(() => [...new Set(souvenirs.map((item) => item.primaryCategory || item.category))]
+    .filter(Boolean).sort(), [souvenirs])
+  const tags = useMemo(() => [...new Set(souvenirs.flatMap((item) => item.tags))].sort(), [souvenirs])
+  const groups = useMemo(() => [...new Set(Object.values(metadata).map((item) => item.group).filter(Boolean))]
+    .sort(), [metadata])
+
+  const advancedItems = useMemo(() => {
+    const normalized = filters.query.trim().toLocaleLowerCase()
+    const items = baseItems.filter((item) => {
+      const meta = metaFor(item.id)
+      if (filters.status !== 'all' && item.completed !== (filters.status === 'completed')) return false
+      if (filters.availability !== 'all' && (
+        filters.availability === 'exclusive'
+          ? item.poolType !== 'hero_exclusive'
+          : item.poolType === 'hero_exclusive'
+      )) return false
+      if (filters.hero && !item.heroes.some((hero) => hero.id === filters.hero)) return false
+      if (filters.category && (item.primaryCategory || item.category) !== filters.category) return false
+      if (filters.tag && !item.tags.includes(filters.tag)) return false
+      if (filters.wishlist !== 'all' && meta.wishlist !== (filters.wishlist === 'yes')) return false
+      if (filters.priority !== 'all' && meta.priority !== filters.priority) return false
+      if (normalized && !`${item.name} ${item.description} ${item.category} ${item.tags.join(' ')} ${meta.notes} ${item.heroes.map((hero) => hero.name).join(' ')}`
+        .toLocaleLowerCase().includes(normalized)) return false
+      return true
+    })
+    return [...items].sort((left, right) => {
+      if (filters.sort === 'category') return (left.primaryCategory || left.category).localeCompare(right.primaryCategory || right.category)
+      if (filters.sort === 'completion') return Number(left.completed) - Number(right.completed)
+      if (filters.sort === 'priority') return priorityRank[metaFor(right.id).priority] - priorityRank[metaFor(left.id).priority]
+      return left.name.localeCompare(right.name)
+    })
+  }, [baseItems, filters, metaFor])
+
+  useEffect(() => {
+    onVisibleChange(advancedItems)
+  }, [advancedItems, onVisibleChange])
+
+  const completed = souvenirs.filter((item) => item.completed).length
+  const completionPercent = souvenirs.length ? Math.round(completed / souvenirs.length * 100) : 0
+  const wishlisted = Object.values(metadata).filter((item) => item.wishlist).length
+  const heroProgress = heroes.map((hero) => {
+    const exclusive = souvenirs.filter((item) => item.poolType === 'hero_exclusive' && item.heroes.some((entry) => entry.id === hero.id))
+    return {
+      hero,
+      total: exclusive.length,
+      completed: exclusive.filter((item) => item.completed).length,
+    }
+  })
+  const recommendations = souvenirs
+    .filter((item) => !item.completed && item.heroes.some((hero) => hero.unlocked))
+    .sort((left, right) => priorityRank[metaFor(right.id).priority] - priorityRank[metaFor(left.id).priority])
+    .slice(0, 6)
+  const unlockPlan = heroes
+    .filter((hero) => !hero.unlocked)
+    .map((hero) => ({
+      hero,
+      missing: souvenirs.filter((item) => item.poolType === 'hero_exclusive'
+        && !item.completed && item.heroes.some((entry) => entry.id === hero.id)).length,
+    }))
+    .sort((left, right) => right.missing - left.missing || left.hero.name.localeCompare(right.hero.name))
+    .slice(0, 8)
+  const selectedItems = souvenirs.filter((item) => selectedIds.has(item.id))
+  const compareItems = heroes.filter((hero) => compareIds.includes(hero.id))
+  const filteredTransactions = transactions.filter((item) =>
+    (historyFilter === 'all' || item.actionType === historyFilter)
+    && (historyDirection === 'all' || (historyDirection === 'gain' ? item.pointsDelta >= 0 : item.pointsDelta < 0))
+    && (!historySearch || `${item.description} ${item.actionType}`.toLocaleLowerCase().includes(historySearch.toLocaleLowerCase())),
+  )
+  const projection = account
+    ? Math.ceil(Math.max(0, (account.nextUpgradeCost ?? 0) - account.points) / Math.max(1, account.pointsPerWin))
+    : 0
+
+  const applyPreset = (preset: FilterPreset) => setFilters(preset.filters)
+  const savePreset = () => {
+    if (!presetName.trim()) return
+    const preset = { id: crypto.randomUUID(), name: presetName.trim(), filters }
+    setPresets((current) => [...current, preset])
+    void apiRequest('/api/filter-presets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(preset),
+    }).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save the preset.'))
+    setPresetName('')
+  }
+  const saveGoal = (event: FormEvent) => {
+    event.preventDefault()
+    const target = Number(goalDraft.target)
+    if (!goalDraft.label.trim() || !Number.isInteger(target) || target < 1) return
+    const goal = { id: crypto.randomUUID(), ...goalDraft, target }
+    setGoals((current) => [...current, goal])
+    void apiRequest('/api/goals', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: goal.id,
+        name: goal.label,
+        targetCount: goal.target,
+        deadline: goal.deadline || null,
+      }),
+    }).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save the goal.'))
+    setGoalDraft({ label: '', target: '', deadline: '' })
+  }
+  const logSession = (event: FormEvent) => {
+    event.preventDefault()
+    const minutes = Number(sessionDraft.minutes)
+    if (!Number.isFinite(minutes) || minutes <= 0 || !account) return
+    const points = sessionDraft.outcome === 'win' ? account.pointsPerWin : account.pointsPerLoss
+    const entry: SessionLog = {
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+      outcome: sessionDraft.outcome,
+      minutes,
+      points,
+      note: sessionDraft.note,
+    }
+    setSessions((current) => [entry, ...current])
+    void apiRequest('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: entry.id,
+        startedAt: entry.createdAt,
+        durationMinutes: entry.minutes,
+        pointsEarned: entry.points,
+        result: entry.outcome,
+        notes: entry.note,
+      }),
+    }).then(() => onAccountRefresh())
+      .catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save the session.'))
+    onNotify(`Session logged: ${points} points earned`)
+    setSessionDraft((current) => ({ ...current, note: '' }))
+  }
+  const saveProfile = (event: FormEvent) => {
+    event.preventDefault()
+    const win = Number(profileDraft.win)
+    const loss = Number(profileDraft.loss)
+    const minutes = Number(profileDraft.minutes)
+    if (!profileDraft.name.trim() || !Number.isFinite(win) || !Number.isFinite(loss) || !Number.isFinite(minutes)) return
+    const profile: RuleProfile = { id: crypto.randomUUID(), name: profileDraft.name.trim(), win, loss, minutes }
+    setRuleProfiles((current) => [...current, profile])
+    void apiRequest('/api/point-rule-profiles', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: profile.id,
+        name: profile.name,
+        pointsPerWin: profile.win,
+        pointsPerLoss: profile.loss,
+        averageMatchMinutes: profile.minutes,
+      }),
+    }).then(() => apiRequest('/api/account/game-rewards', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pointsPerWin: win, pointsPerLoss: loss, averageMatchMinutes: minutes }),
+    })).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save the rule profile.'))
+    setProfileDraft({ name: '', win: '0', loss: '0', minutes: '40' })
+  }
+  const exportHistory = () => {
+    const rows = ['Date,Action,Points,Balance,Description', ...filteredTransactions.map((item) =>
+      [item.createdAt, item.actionType, item.pointsDelta, item.balanceAfter, item.description].map(csvCell).join(','))]
+    downloadText('point-history.csv', rows.join('\n'), 'text/csv')
+  }
+  const createSnapshot = () => {
+    const snapshot = {
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+      points: account?.points ?? 0,
+      completed,
+      total: souvenirs.length,
+    }
+    setSnapshots((current) => [...current, snapshot])
+    void apiRequest('/api/account/snapshots', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: snapshot.id,
+        capturedAt: snapshot.createdAt,
+        level: account?.level ?? 0,
+        points: snapshot.points,
+        nextUpgradeCost: account?.nextUpgradeCost ?? null,
+        metadata: { completed: snapshot.completed, total: snapshot.total },
+      }),
+    }).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save the snapshot.'))
+  }
+  const createAccountProfile = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!accountProfileDraft.id.trim() || !accountProfileDraft.name.trim()) return
+    try {
+      const profile = await apiRequest<Profile>('/api/profiles', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(accountProfileDraft),
+      })
+      setProfiles((current) => [...current, profile])
+      setAccountProfileDraft({ id: '', name: '' })
+      setDataMessage(`Created profile "${profile.name}".`)
+    } catch (error) {
+      setDataMessage(error instanceof Error ? error.message : 'Could not create the profile.')
+    }
+  }
+  const activateAccountProfile = async (profile: Profile) => {
+    try {
+      const active = await apiRequest<Profile>(`/api/profiles/${encodeURIComponent(profile.id)}/active`, { method: 'PUT' })
+      setProfiles((current) => current.map((item) => ({ ...item, active: item.id === active.id })))
+      setDataMessage(`Switched to "${active.name}".`)
+      window.location.reload()
+    } catch (error) {
+      setDataMessage(error instanceof Error ? error.message : 'Could not switch profiles.')
+    }
+  }
+  const deleteAccountProfile = async (profile: Profile) => {
+    if (profile.active) {
+      setDataMessage('The active profile cannot be deleted. Switch profiles first.')
+      return
+    }
+    try {
+      await apiRequest(`/api/profiles/${encodeURIComponent(profile.id)}`, { method: 'DELETE' })
+      setProfiles((current) => current.filter((item) => item.id !== profile.id))
+      setDataMessage(`Deleted profile "${profile.name}".`)
+    } catch (error) {
+      setDataMessage(error instanceof Error ? error.message : 'Could not delete the profile.')
+    }
+  }
+  const saveUiPreferences = () => {
+    void apiRequest('/api/ui-preferences', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(preferences),
+    }).then(() => {
+      setDataMessage('Preferences saved.')
+      if (preferences.notifications && 'Notification' in window) void Notification.requestPermission()
+    }).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save preferences.'))
+  }
+  const handlePreview = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    try {
+      const text = await readFile(file)
+      const format = file.name.toLowerCase().endsWith('.csv') ? 'csv' : 'json'
+      const result = await apiRequest<{ entries: Array<{ id: string }>; counts: Record<string, number> }>(
+        `/api/import/preview?format=${format}`,
+        { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: text },
+      )
+      setPreview({
+        count: result.entries.length,
+        sample: result.entries.slice(0, 5).map((entry) => `${entry.id} (${result.counts.create ? 'preview' : 'entry'})`),
+      })
+      setPreviewSource({ source: text, format })
+    } catch (error) {
+      setDataMessage(error instanceof Error ? error.message : 'Preview failed.')
+    }
+  }
+  const applyPreview = async () => {
+    if (!previewSource) return
+    try {
+      const result = await apiRequest<{ created: number; updated: number; skipped: number; total: number }>(
+        '/api/import/apply',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...previewSource, resolution: importResolution }),
+        },
+      )
+      setDataMessage(`Import complete: ${result.created} added, ${result.updated} updated, ${result.skipped} skipped.`)
+      setPreview(null)
+      setPreviewSource(null)
+    } catch (error) {
+      setDataMessage(error instanceof Error ? error.message : 'Import failed.')
+    }
+  }
+  const handleCatalogDiff = async () => {
+    try {
+      const result = await apiRequest<{ counts: { added: number; removed: number; changed: number } }>('/api/catalog/diff')
+      setCatalogDiff(result.counts)
+    } catch (error) {
+      setDataMessage(error instanceof Error ? error.message : 'Catalog diff failed.')
+    }
+  }
+  const validateData = async () => {
+    try {
+      const result = await apiRequest<{ valid: boolean; issues: Array<{ message: string }> }>('/api/catalog/validation')
+      setIntegrity(result.valid ? [] : result.issues.map((issue) => issue.message))
+      const database = await apiRequest<{ ok: boolean; integrity: string[] }>('/api/database/integrity')
+      if (!database.ok) setIntegrity((current) => [...current, ...database.integrity])
+    } catch (error) {
+      setDataMessage(error instanceof Error ? error.message : 'Validation failed.')
+    }
+  }
+  const backup = async () => {
+    try {
+      const value = await apiRequest<unknown>('/api/backup')
+      downloadText('souvenir-ledger-backup.json', JSON.stringify(value, null, 2))
+      setDataMessage('Full database backup downloaded.')
+    } catch (error) {
+      setDataMessage(error instanceof Error ? error.message : 'Backup failed.')
+    }
+  }
+  const restore = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    try {
+      const backupData = JSON.parse(await readFile(file)) as Record<string, unknown>
+      await apiRequest('/api/restore', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(backupData),
+      })
+      setDataMessage('Database backup restored. Reload the page to apply all restored data.')
+    } catch {
+      setDataMessage('The selected backup is not valid JSON.')
+    }
+  }
+
+  const panels = [
+    ['overview', 'Dashboard'],
+    ['search', 'Search'],
+    ['planning', 'Planning'],
+    ['heroes', 'Heroes'],
+    ['sessions', 'Sessions'],
+    ['points', 'Points'],
+    ['preferences', 'Preferences'],
+    ['data', 'Data tools'],
+  ] as const
+
+  return (
+    <section className="power-tools" aria-label="Collection management tools">
+      <div className="power-tools-heading">
+        <div>
+          <p className="eyebrow">COLLECTION WORKSPACE</p>
+          <h2>Plan, filter, and maintain your ledger</h2>
+        </div>
+        <span className="shortcut-hint">Shortcuts: / search · B dashboard · N sessions · D data</span>
+      </div>
+      <nav className="workspace-tabs" aria-label="Collection workspace sections">
+        {panels.map(([id, label]) => (
+          <button key={id} type="button" className={activePanel === id ? 'is-active' : ''} aria-current={activePanel === id ? 'page' : undefined} onClick={() => setActivePanel(id)}>
+            {label}
+          </button>
+        ))}
+      </nav>
+
+      {activePanel === 'overview' && (
+        <div className="workspace-grid">
+          <article className="workspace-card dashboard-card">
+            <h3>Collection dashboard</h3>
+            <div className="progress-ring" style={{ '--progress': `${completionPercent * 3.6}deg` } as React.CSSProperties}>
+              <strong>{completionPercent}%</strong><span>complete</span>
+            </div>
+            <p>{completed} of {souvenirs.length} souvenirs collected · {wishlisted} wishlisted</p>
+            <div className="mini-progress"><span style={{ width: `${completionPercent}%` }} /></div>
+          </article>
+          <article className="workspace-card">
+            <h3>Hero completion</h3>
+            <div className="hero-progress-list">
+              {heroProgress.slice(0, 8).map(({ hero, total, completed: done }) => (
+                <div key={hero.id}>
+                  <span>{hero.name}</span><strong>{done}/{total}</strong>
+                  <div className="mini-progress"><span style={{ width: `${total ? done / total * 100 : 0}%` }} /></div>
+                </div>
+              ))}
+            </div>
+          </article>
+          <article className="workspace-card">
+            <h3>Goals</h3>
+            {goals.length === 0 ? <p>No goals yet.</p> : goals.map((goal) => (
+              <div className="goal-row" key={goal.id}>
+                <span>{goal.label}</span><strong>{Math.min(completed, goal.target)}/{goal.target}</strong>
+                {goal.deadline && <small>{goal.deadline}</small>}
+              </div>
+            ))}
+            <form className="inline-form" onSubmit={saveGoal}>
+              <input aria-label="Goal name" value={goalDraft.label} onChange={(event) => setGoalDraft({ ...goalDraft, label: event.target.value })} placeholder="Goal name" />
+              <input aria-label="Target count" type="number" min="1" value={goalDraft.target} onChange={(event) => setGoalDraft({ ...goalDraft, target: event.target.value })} placeholder="Target" />
+              <input aria-label="Deadline" type="date" value={goalDraft.deadline} onChange={(event) => setGoalDraft({ ...goalDraft, deadline: event.target.value })} />
+              <button className="button button-muted" type="submit">Add goal</button>
+            </form>
+          </article>
+          <article className="workspace-card">
+            <h3>Recommendations</h3>
+            {recommendations.map((item) => (
+              <button className="recommendation" key={item.id} type="button" onClick={() => onOpenDetail(item)}>
+                <span>{item.name}</span><small>{item.heroes.map((hero) => hero.name).join(', ')}</small>
+              </button>
+            ))}
+          </article>
+          <article className="workspace-card">
+            <h3>Collection history</h3>
+            {activity.slice(0, 8).map((entry) => (
+              <div className="history-row" key={entry.id}>
+                <strong>{entry.action} · {entry.entityType}</strong>
+                <span>{entry.entityId || 'Account'}</span>
+                <small>{formatDate(entry.createdAt)}</small>
+              </div>
+            ))}
+          </article>
+        </div>
+      )}
+
+      {activePanel === 'search' && (
+        <div className="workspace-panel">
+          <div className="advanced-filter-grid">
+            <label className="wide-field">Search<input id="advanced-search" value={filters.query} onChange={(event) => setFilters({ ...filters, query: event.target.value })} placeholder="Name, hero, tag, or notes" /></label>
+            <label>Status<select value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value as AdvancedFilters['status'] })}><option value="all">All</option><option value="completed">Collected</option><option value="incomplete">To find</option></select></label>
+            <label>Availability<select value={filters.availability} onChange={(event) => setFilters({ ...filters, availability: event.target.value as AdvancedFilters['availability'] })}><option value="all">All</option><option value="exclusive">Exclusive</option><option value="shared">Shared</option></select></label>
+            <label>Hero<select value={filters.hero} onChange={(event) => setFilters({ ...filters, hero: event.target.value })}><option value="">Any hero</option>{heroes.map((hero) => <option key={hero.id} value={hero.id}>{hero.name}</option>)}</select></label>
+            <label>Category<select value={filters.category} onChange={(event) => setFilters({ ...filters, category: event.target.value })}><option value="">Any category</option>{categories.map((category) => <option key={category}>{category}</option>)}</select></label>
+            <label>Tag<select value={filters.tag} onChange={(event) => setFilters({ ...filters, tag: event.target.value })}><option value="">Any tag</option>{tags.map((tag) => <option key={tag}>{tag}</option>)}</select></label>
+            <label>Wishlist<select value={filters.wishlist} onChange={(event) => setFilters({ ...filters, wishlist: event.target.value as AdvancedFilters['wishlist'] })}><option value="all">Any</option><option value="yes">Wishlisted</option><option value="no">Not wishlisted</option></select></label>
+            <label>Priority<select value={filters.priority} onChange={(event) => setFilters({ ...filters, priority: event.target.value as AdvancedFilters['priority'] })}><option value="all">Any</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="none">None</option></select></label>
+            <label>Sort<select value={filters.sort} onChange={(event) => setFilters({ ...filters, sort: event.target.value as SortMode })}><option value="name">Name</option><option value="category">Category</option><option value="completion">Completion</option><option value="priority">Priority</option></select></label>
+          </div>
+          <div className="workspace-actions">
+            <span>{advancedItems.length} matching entries</span>
+            <button type="button" className="button button-muted" onClick={() => setFilters(EMPTY_FILTERS)}>Reset</button>
+            <input aria-label="Preset name" value={presetName} onChange={(event) => setPresetName(event.target.value)} placeholder="Preset name" />
+            <button type="button" className="button button-muted" onClick={savePreset}>Save preset</button>
+          </div>
+          <div className="preset-list">{presets.map((preset) => (
+            <button type="button" key={preset.id} onClick={() => applyPreset(preset)}>{preset.name}<span onClick={(event) => { event.stopPropagation(); setPresets((current) => current.filter((item) => item.id !== preset.id)) }}>×</span></button>
+          ))}</div>
+          <div className="view-mode-row">
+            <span>View</span>
+            {(['cards', 'compact', 'table'] as const).map((mode) => <button key={mode} type="button" className={viewMode === mode ? 'is-active' : ''} onClick={() => setViewMode(mode)}>{mode}</button>)}
+          </div>
+          <div className="bulk-actions">
+            <strong>{selectedIds.size} selected</strong>
+            <button type="button" disabled={!selectedIds.size} onClick={() => onBulkCompletion(true)}>Mark collected</button>
+            <button type="button" disabled={!selectedIds.size} onClick={() => onBulkCompletion(false)}>Mark incomplete</button>
+            <button type="button" disabled={!selectedIds.size} onClick={() => selectedItems.forEach((item) => updateMeta(item.id, { wishlist: true }))}>Add to wishlist</button>
+            <button type="button" disabled={!selectedIds.size} onClick={() => selectedItems.forEach((item) => updateMeta(item.id, { priority: 'high' }))}>Prioritize</button>
+          </div>
+          {viewMode === 'table' && (
+            <div className="workspace-table-wrap"><table className="workspace-table"><thead><tr><th>Select</th><th>Souvenir</th><th>Hero</th><th>Status</th><th>Priority</th><th>Notes</th></tr></thead><tbody>
+              {advancedItems.map((item) => {
+                const meta = metaFor(item.id)
+                return <tr key={item.id}><td><input type="checkbox" checked={selectedIds.has(item.id)} onChange={() => onToggleSelected(item.id)} /></td><th><button type="button" onClick={() => onOpenDetail(item)}>{item.name}</button></th><td>{item.heroes.map((hero) => hero.name).join(', ')}</td><td>{item.completed ? 'Collected' : 'To find'}</td><td>{meta.priority}</td><td>{meta.notes || '—'}</td></tr>
+              })}
+            </tbody></table></div>
+          )}
+        </div>
+      )}
+
+      {activePanel === 'planning' && (
+        <div className="workspace-grid">
+          <article className="workspace-card">
+            <h3>Unlock sequence planner</h3>
+            {unlockPlan.map(({ hero, missing }, index) => <div className="sequence-row" key={hero.id}><span>{index + 1}</span><strong>{hero.name}</strong><small>{missing} missing exclusives · {account?.heroUnlockCost ?? 100} pts</small></div>)}
+          </article>
+          <article className="workspace-card">
+            <h3>Hero groups and notes</h3>
+            <label>Group filter<select value={selectedGroup} onChange={(event) => setSelectedGroup(event.target.value)}><option value="">All groups</option>{groups.map((group) => <option key={group}>{group}</option>)}</select></label>
+            {souvenirs.filter((item) => !selectedGroup || metaFor(item.id).group === selectedGroup).slice(0, 12).map((item) => {
+              const meta = metaFor(item.id)
+              return <div className="item-meta-row" key={item.id}><strong>{item.name}</strong><input value={meta.group} placeholder="Group" onChange={(event) => updateMeta(item.id, { group: event.target.value })} /><textarea value={meta.notes} placeholder="Notes" onChange={(event) => updateMeta(item.id, { notes: event.target.value })} /></div>
+            })}
+          </article>
+          <article className="workspace-card">
+            <h3>Hero comparison</h3>
+            <label>Compare heroes<select onChange={(event) => { if (event.target.value && compareIds.length < 3) setCompareIds((current) => [...current, event.target.value]) }}><option value="">Add hero</option>{heroes.map((hero) => <option key={hero.id} value={hero.id}>{hero.name}</option>)}</select></label>
+            <div className="comparison-grid">{compareItems.map((item) => {
+              const progress = heroProgress.find((entry) => entry.hero.id === item.id)
+              return <div key={item.id}><strong>{item.name}</strong><span>{progress?.completed ?? 0}/{progress?.total ?? 0} exclusive</span><span>{item.unlocked ? 'Unlocked' : 'Locked'}</span></div>
+            })}</div>
+          </article>
+        </div>
+      )}
+
+      {activePanel === 'heroes' && (
+        <div className="workspace-panel">
+          <h3>Hero completion dashboard</h3>
+          <div className="hero-completion-grid">{heroProgress.map(({ hero, total, completed: done }) => (
+            <article key={hero.id}><strong>{hero.name}</strong><span>{done} / {total} exclusives</span><div className="mini-progress"><span style={{ width: `${total ? done / total * 100 : 0}%` }} /></div><small>{hero.unlocked ? 'Unlocked' : 'Locked'} · {total === done && total > 0 ? 'Complete' : 'In progress'}</small></article>
+          ))}</div>
+        </div>
+      )}
+
+      {activePanel === 'sessions' && (
+        <div className="workspace-grid">
+          <article className="workspace-card">
+            <h3>Log a game session</h3>
+            <form className="stack-form" onSubmit={logSession}>
+              <label>Outcome<select value={sessionDraft.outcome} onChange={(event) => setSessionDraft({ ...sessionDraft, outcome: event.target.value as 'win' | 'loss' })}><option value="win">Win</option><option value="loss">Loss</option></select></label>
+              <label>Minutes<input type="number" min="1" value={sessionDraft.minutes} onChange={(event) => setSessionDraft({ ...sessionDraft, minutes: event.target.value })} /></label>
+              <label>Notes<textarea value={sessionDraft.note} onChange={(event) => setSessionDraft({ ...sessionDraft, note: event.target.value })} /></label>
+              <strong>Automatic reward: {sessionDraft.outcome === 'win' ? account?.pointsPerWin ?? 0 : account?.pointsPerLoss ?? 0} points</strong>
+              <button className="button button-gold" type="submit">Log session</button>
+            </form>
+          </article>
+          <article className="workspace-card">
+            <h3>Session history</h3>
+            {sessions.map((session) => <div className="history-row" key={session.id}><strong>{session.outcome}</strong><span>{session.minutes}m · +{session.points} pts</span><small>{formatDate(session.createdAt)} · {session.note}</small></div>)}
+          </article>
+        </div>
+      )}
+
+      {activePanel === 'points' && (
+        <div className="workspace-grid">
+          <article className="workspace-card">
+            <h3>History filters and export</h3>
+            <div className="inline-form">
+              <select aria-label="Transaction type" value={historyFilter} onChange={(event) => setHistoryFilter(event.target.value)}><option value="all">All actions</option><option value="points_added">Points added</option><option value="manual_adjustment">Adjustments</option><option value="upgrade">Upgrades</option><option value="hero_unlock">Hero unlocks</option><option value="reversal">Reversals</option></select>
+              <select aria-label="Transaction direction" value={historyDirection} onChange={(event) => setHistoryDirection(event.target.value)}><option value="all">All directions</option><option value="gain">Gains</option><option value="spend">Spends</option></select>
+              <input aria-label="Search history" value={historySearch} onChange={(event) => setHistorySearch(event.target.value)} placeholder="Search history" />
+              <button type="button" className="button button-muted" onClick={exportHistory}>Export CSV</button>
+            </div>
+            <p>{filteredTransactions.length} filtered entries</p>
+          </article>
+          <article className="workspace-card">
+            <h3>Point projections</h3>
+            <p>{projection} wins to afford the next upgrade at the current reward.</p>
+            <button type="button" className="button button-muted" onClick={createSnapshot}>Create snapshot</button>
+            {snapshots.slice(-5).reverse().map((snapshot) => <div className="history-row" key={snapshot.id}><strong>{snapshot.points} points</strong><span>{snapshot.completed}/{snapshot.total} collected</span><small>{formatDate(snapshot.createdAt)}</small></div>)}
+          </article>
+          <article className="workspace-card">
+            <h3>Point-rule profiles</h3>
+            <form className="inline-form" onSubmit={saveProfile}>
+              <input aria-label="Profile name" value={profileDraft.name} onChange={(event) => setProfileDraft({ ...profileDraft, name: event.target.value })} placeholder="Profile name" />
+              <input aria-label="Win points" type="number" value={profileDraft.win} onChange={(event) => setProfileDraft({ ...profileDraft, win: event.target.value })} placeholder="Win" />
+              <input aria-label="Loss points" type="number" value={profileDraft.loss} onChange={(event) => setProfileDraft({ ...profileDraft, loss: event.target.value })} placeholder="Loss" />
+              <input aria-label="Minutes" type="number" value={profileDraft.minutes} onChange={(event) => setProfileDraft({ ...profileDraft, minutes: event.target.value })} placeholder="Minutes" />
+              <button className="button button-muted" type="submit">Save profile</button>
+            </form>
+            {ruleProfiles.map((profile) => <button className="profile-row" type="button" key={profile.id} onClick={() => {
+              setProfileDraft({ name: profile.name, win: String(profile.win), loss: String(profile.loss), minutes: String(profile.minutes) })
+              void apiRequest('/api/account/game-rewards', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pointsPerWin: profile.win, pointsPerLoss: profile.loss, averageMatchMinutes: profile.minutes }) })
+                .catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not apply the rule profile.'))
+            }}>{profile.name}<span>{profile.win} win · {profile.loss} loss · {profile.minutes}m</span></button>)}
+          </article>
+        </div>
+      )}
+
+      {activePanel === 'preferences' && (
+        <div className="workspace-panel preferences-panel">
+          <h3>Profiles</h3>
+          <div className="profile-list">
+            {profiles.map((profile) => (
+              <div className="profile-list-row" key={profile.id}>
+                <button
+                  type="button"
+                  className={profile.active ? 'is-active' : ''}
+                  onClick={() => void activateAccountProfile(profile)}
+                >
+                  {profile.name}{profile.active ? ' · Active' : ''}
+                </button>
+                {!profile.active && (
+                  <button type="button" aria-label={`Delete ${profile.name}`} onClick={() => void deleteAccountProfile(profile)}>
+                    Delete
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          <form className="inline-form" onSubmit={(event) => void createAccountProfile(event)}>
+            <input
+              aria-label="Profile id"
+              value={accountProfileDraft.id}
+              onChange={(event) => setAccountProfileDraft({ ...accountProfileDraft, id: event.target.value })}
+              placeholder="Profile id"
+            />
+            <input
+              aria-label="Profile name"
+              value={accountProfileDraft.name}
+              onChange={(event) => setAccountProfileDraft({ ...accountProfileDraft, name: event.target.value })}
+              placeholder="Profile name"
+            />
+            <button className="button button-muted" type="submit">Create profile</button>
+          </form>
+          <h3>Persistent UI preferences</h3>
+          <label>Theme<select value={preferences.theme} onChange={(event) => setPreferences({ ...preferences, theme: event.target.value as UiPreferences['theme'] })}><option value="dark">Classic dark</option><option value="light">Light</option><option value="contrast">High contrast</option></select></label>
+          <label><input type="checkbox" checked={preferences.compact} onChange={(event) => setPreferences({ ...preferences, compact: event.target.checked })} />Compact spacing</label>
+          <label><input type="checkbox" checked={preferences.reducedMotion} onChange={(event) => setPreferences({ ...preferences, reducedMotion: event.target.checked })} />Reduce motion</label>
+          <label><input type="checkbox" checked={preferences.largeText} onChange={(event) => setPreferences({ ...preferences, largeText: event.target.checked })} />Large text</label>
+          <label><input type="checkbox" checked={preferences.notifications} onChange={(event) => setPreferences({ ...preferences, notifications: event.target.checked })} />Enable notifications</label>
+          <button type="button" className="button button-muted" onClick={saveUiPreferences}>
+            Save and test notification
+          </button>
+        </div>
+      )}
+
+      {activePanel === 'data' && (
+        <div className="workspace-grid">
+          <article className="workspace-card">
+            <h3>Validation and integrity</h3>
+            <button type="button" className="button button-muted" onClick={validateData}>Validate catalog</button>
+            {integrity.length ? <ul>{integrity.map((issue, index) => <li key={index}>{issue}</li>)}</ul> : <p>Catalog integrity checks have not reported issues.</p>}
+          </article>
+          <article className="workspace-card">
+            <h3>Catalog diff</h3>
+            <button type="button" className="button button-muted" onClick={() => void handleCatalogDiff()}>
+              Compare bundled catalog
+            </button>
+            {catalogDiff && <p>{catalogDiff.added} added · {catalogDiff.removed} removed · {catalogDiff.changed} changed</p>}
+          </article>
+          <article className="workspace-card">
+            <h3>Backup and restore</h3>
+            <button type="button" className="button button-muted" onClick={backup}>Download backup</button>
+            <label className="file-button">Restore backup<input type="file" accept=".json" onChange={restore} /></label>
+            <button type="button" className="button button-muted" onClick={() => downloadText('souvenir-ledger-export.json', JSON.stringify(souvenirs, null, 2))}>Export catalog JSON</button>
+          </article>
+          <article className="workspace-card">
+            <h3>Import preview</h3>
+            <label className="file-button">Preview JSON or CSV<input type="file" accept=".json,.csv" onChange={handlePreview} /></label>
+            {preview && <p>{preview.count} rows · Preview: {preview.sample.join(', ')}</p>}
+            {preview && (
+              <div className="inline-form">
+                <label>Conflict resolution
+                  <select value={importResolution} onChange={(event) => setImportResolution(event.target.value as typeof importResolution)}>
+                    <option value="skip">Skip conflicts</option>
+                    <option value="overwrite">Overwrite conflicts</option>
+                    <option value="merge">Merge conflicts</option>
+                  </select>
+                </label>
+                <button type="button" className="button button-gold" onClick={() => void applyPreview()}>Apply import</button>
+              </div>
+            )}
+          </article>
+          {dataMessage && <p className="data-message" role="status">{dataMessage}</p>}
+        </div>
+      )}
+    </section>
+  )
+}

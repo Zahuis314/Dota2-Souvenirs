@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3'
+import { createFeatureDatabase, initializeFeatureSchema } from './features.js'
 
 const MAX_ACCOUNT_LEVEL = 80
 const INITIAL_ACCOUNT_LEVEL = 34
@@ -96,10 +97,13 @@ export function createDatabase(filename) {
   if (!accountColumns.has('average_match_minutes')) {
     db.exec('ALTER TABLE account_state ADD COLUMN average_match_minutes REAL NOT NULL DEFAULT 40 CHECK (average_match_minutes > 0)')
   }
+  initializeFeatureSchema(db)
+  const features = createFeatureDatabase(db)
 
   const readItem = (row) => {
     if (!row) return null
     const sourceData = JSON.parse(row.source_data || '{}')
+
     return {
       ...sourceData,
       id: row.id,
@@ -595,6 +599,7 @@ export function createDatabase(filename) {
         return { souvenirs: souvenirCounts, heroes: heroCounts }
       })()
     },
+    ...features,
     close() {
       db.close()
     },

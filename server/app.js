@@ -1,8 +1,81 @@
 import express from 'express'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { parseImport, serializeCsv } from './catalog.js'
 
 export function createApi(database) {
   const app = express()
+  const json = express.json({ limit: '20mb' })
+
+  const respondDatabaseError = (response, error) => response.status(400).json({
+    error: error instanceof Error ? error.message : 'The request could not be completed.',
+  })
+
+  const profileId = (request) => {
+    const value = request.query.profileId
+    return typeof value === 'string' && value ? value : undefined
+  }
+
+  const fullCsv = (backup) => {
+    const rows = []
+    for (const [table, records] of Object.entries(backup)) {
+      if (!Array.isArray(records)) continue
+      for (const record of records) rows.push([table, JSON.stringify(record)])
+    }
+    const escape = (value) => {
+      const text = String(value)
+      return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+    }
+    return ['table,data', ...rows.map((row) => row.map(escape).join(','))].join('\r\n')
+  }
+
+  const catalogDiff = () => {
+    const currentFile = fileURLToPath(import.meta.url)
+    const sourceFile = path.resolve(path.dirname(currentFile), '..', 'data', 'v2', 'souvenirs.json')
+    const source = JSON.parse(readFileSync(sourceFile, 'utf8'))
+    const parsed = parseImport(JSON.stringify(source.items), 'json')
+    if (parsed.errors.length) throw new Error(`Catalog source is invalid: ${parsed.errors[0].message}`)
+    const incoming = new Map(parsed.items.map((item) => [item.id, item]))
+    const existing = new Map(database.list().map((item) => [item.id, {
+      id: item.id,
+      name: item.name,
+      category: item.category,
+      description: item.description,
+      completed: item.completed,
+      sourceData: {
+        slug: item.slug,
+        summary: item.summary,
+        poolType: item.poolType,
+        iconUrl: item.iconUrl,
+        heroIconUrl: item.heroIconUrl,
+        chapter: item.chapter,
+        cooldown: item.cooldown,
+        mainHeroes: item.mainHeroes,
+        flexHeroes: item.flexHeroes,
+        tags: item.tags,
+        augmentIds: item.augmentIds,
+        onlyHero: item.onlyHero,
+      },
+    }]))
+    const added = []
+    const removed = []
+    const changed = []
+    for (const [id, item] of incoming) {
+      if (!existing.has(id)) added.push(item)
+      else if (JSON.stringify(existing.get(id)) !== JSON.stringify(item)) {
+        changed.push({ id, current: existing.get(id), incoming: item })
+      }
+    }
+    for (const [id, item] of existing) if (!incoming.has(id)) removed.push(item)
+    return {
+      source: 'data/v2/souvenirs.json',
+      counts: { added: added.length, removed: removed.length, changed: changed.length, unchanged: incoming.size - added.length - changed.length },
+      added,
+      removed,
+      changed,
+    }
+  }
 
   app.get('/api/account', (_request, response) => {
     response.json(database.getAccount())
@@ -219,6 +292,17 @@ export function createApi(database) {
   app.get('/api/export', (request, response) => {
     const items = database.list()
     const format = request.query.format
+    if (request.query.scope === 'full') {
+      const backup = database.backup()
+      if (format === 'json') {
+        response.attachment('souvenir-backup.json').json(backup)
+        return
+      }
+      if (format === 'csv') {
+        response.type('text/csv').attachment('souvenir-backup.csv').send(fullCsv(backup))
+        return
+      }
+    }
     if (format === 'json') {
       response.attachment('souvenir-catalog.json').json(items)
       return
@@ -231,6 +315,260 @@ export function createApi(database) {
       return
     }
     response.status(400).json({ error: 'Choose a JSON or CSV export format.' })
+  })
+
+  app.get('/api/export/full.json', (_request, response) => {
+    response.attachment('souvenir-backup.json').json(database.backup())
+  })
+
+  app.get('/api/export/full.csv', (_request, response) => {
+    response.type('text/csv').attachment('souvenir-backup.csv').send(fullCsv(database.backup()))
+  })
+
+  app.get('/api/profiles', (_request, response) => response.json(database.listProfiles()))
+  app.post('/api/profiles', json, (request, response) => {
+    try {
+      response.status(201).json(database.createProfile(request.body))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.put('/api/profiles/:id', json, (request, response) => {
+    try {
+      response.json(database.updateProfile(request.params.id, request.body))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.delete('/api/profiles/:id', (request, response) => {
+    try {
+      response.json(database.deleteProfile(request.params.id))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.put('/api/profiles/:id/active', (request, response) => {
+    try {
+      response.json(database.setActiveProfile(request.params.id))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+
+  app.get('/api/preferences', (request, response) => {
+    try {
+      response.json(database.listPreferences(profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.put('/api/souvenirs/:id/preferences', json, (request, response) => {
+    try {
+      response.json(database.setPreference(request.params.id, request.body, profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+
+  app.get('/api/goals', (request, response) => {
+    try {
+      response.json(database.listGoals(profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.post('/api/goals', json, (request, response) => {
+    try {
+      response.status(201).json(database.saveGoal(request.body, profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.put('/api/goals/:id', json, (request, response) => {
+    try {
+      response.json(database.updateGoal(request.params.id, request.body, profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.delete('/api/goals/:id', (request, response) => {
+    try {
+      response.json(database.deleteGoal(request.params.id, profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+
+  app.get('/api/sessions', (request, response) => {
+    try {
+      response.json(database.listSessions(profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.post('/api/sessions', json, (request, response) => {
+    try {
+      response.status(201).json(database.saveSession(request.body, profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.delete('/api/sessions/:id', (request, response) => {
+    try {
+      response.json(database.deleteSession(request.params.id, profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+
+  app.get('/api/account/snapshots', (request, response) => {
+    try {
+      response.json(database.listSnapshots(profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.post('/api/account/snapshots', json, (request, response) => {
+    try {
+      response.status(201).json(database.saveSnapshot(request.body, profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+
+  app.get('/api/filter-presets', (request, response) => {
+    try {
+      response.json(database.listPresets(profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.post('/api/filter-presets', json, (request, response) => {
+    try {
+      response.status(201).json(database.savePreset(request.body, profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.delete('/api/filter-presets/:id', (request, response) => {
+    try {
+      response.json(database.deletePreset(request.params.id, profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+
+  app.get('/api/ui-preferences', (request, response) => {
+    try {
+      response.json(database.getPreferences(profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.put('/api/ui-preferences', json, (request, response) => {
+    try {
+      response.json(database.setPreferences(request.body, profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+
+  app.get('/api/point-rule-profiles', (request, response) => {
+    try {
+      response.json(database.listRuleProfiles(profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.post('/api/point-rule-profiles', json, (request, response) => {
+    try {
+      response.status(201).json(database.saveRuleProfile(request.body, profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.delete('/api/point-rule-profiles/:id', (request, response) => {
+    try {
+      response.json(database.deleteRuleProfile(request.params.id, profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+
+  app.get('/api/activity', (request, response) => {
+    try {
+      response.json(database.listHistory(profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+
+  app.get('/api/backup', (_request, response) => response.json(database.backup()))
+  app.post('/api/restore', json, (request, response) => {
+    try {
+      response.json(database.restore(request.body))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+
+  app.get('/api/database/integrity', (_request, response) => {
+    const result = database.integrityCheck()
+    response.status(result.ok ? 200 : 500).json(result)
+  })
+  app.get('/api/catalog/validation', (_request, response) => response.json(database.validateCatalog()))
+  app.get('/api/catalog/diff', (_request, response) => {
+    try {
+      response.json(catalogDiff())
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+
+  app.post('/api/import/preview', express.text({ type: '*/*', limit: '5mb' }), (request, response) => {
+    const format = request.query.format
+    try {
+      const parsed = parseImport(request.body, format)
+      const existing = new Map(database.list().map((item) => [item.id, item]))
+      const entries = parsed.items.map((item) => {
+        const previous = existing.get(item.id)
+        if (!previous) return { id: item.id, status: 'create', incoming: item }
+        const conflict = JSON.stringify({
+          name: previous.name,
+          category: previous.category,
+          description: previous.description,
+          completed: previous.completed,
+        }) !== JSON.stringify({
+          name: item.name,
+          category: item.category,
+          description: item.description,
+          completed: item.completed,
+        })
+        return { id: item.id, status: conflict ? 'conflict' : 'unchanged', current: previous, incoming: item }
+      })
+      response.json({
+        entries,
+        counts: {
+          create: entries.filter((entry) => entry.status === 'create').length,
+          conflict: entries.filter((entry) => entry.status === 'conflict').length,
+          unchanged: entries.filter((entry) => entry.status === 'unchanged').length,
+        },
+        errors: parsed.errors,
+      })
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+
+  app.post('/api/import/apply', json, (request, response) => {
+    try {
+      const format = request.body?.format
+      const parsed = parseImport(request.body?.source, format)
+      const result = database.importWithResolution(parsed.items, request.body?.resolution)
+      response.json({ ...result, errors: parsed.errors })
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
   })
 
   app.use('/api', (_request, response) => {

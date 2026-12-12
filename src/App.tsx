@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import './App.css'
+import CollectionTools from './CollectionTools'
+import { apiRequest } from './collectionStorage'
 import { calculateHeroExclusiveProgress } from './heroExclusiveProgress'
 import type {
   Account,
@@ -49,6 +51,12 @@ type ProgressGoal = {
   label: string
   totalCost: number
   pointsNeeded: number
+}
+type ItemMetadata = {
+  wishlist: boolean
+  priority: string
+  notes: string
+  group: string
 }
 
 const INITIAL_ACCOUNT_LEVEL = 34
@@ -242,6 +250,18 @@ function App() {
   const [reversingTransactionId, setReversingTransactionId] = useState<number | null>(null)
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null)
   const [importIssues, setImportIssues] = useState<ImportIssue[]>([])
+  const [advancedItems, setAdvancedItems] = useState<Souvenir[]>([])
+  const [advancedReady, setAdvancedReady] = useState(false)
+  const [viewMode, setViewMode] = useState<'cards' | 'compact' | 'table'>('cards')
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const [detailItem, setDetailItem] = useState<Souvenir | null>(null)
+  const [itemMetadata, setItemMetadata] = useState<Record<string, ItemMetadata>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('ledger:item-meta') ?? '{}') as Record<string, ItemMetadata>
+    } catch {
+      return {}
+    }
+  })
   const fileInput = useRef<HTMLInputElement>(null)
 
   const loadCatalog = async () => {
@@ -329,6 +349,7 @@ function App() {
     }
   }, [activeFilters, souvenirs])
   const visibleSouvenirs = facetSouvenirs.visible
+  const displayedSouvenirs = advancedReady ? advancedItems : visibleSouvenirs
   const statusAllCount = facetSouvenirs.status.length
   const statusIncompleteCount = facetSouvenirs.status.filter((item) => !item.completed).length
   const statusCompletedCount = facetSouvenirs.status.length - statusIncompleteCount
@@ -384,14 +405,105 @@ function App() {
     .sort((left, right) => left.localeCompare(right))
   const souvenirGroups = useMemo(() => {
     const groups = new Map<string, Souvenir[]>()
-    for (const item of visibleSouvenirs) {
+    for (const item of displayedSouvenirs) {
       const category = item.primaryCategory?.trim() || item.category?.trim() || 'Uncategorized'
       const group = groups.get(category) ?? []
       group.push(item)
       groups.set(category, group)
     }
     return [...groups.entries()].sort(([left], [right]) => left.localeCompare(right))
-  }, [visibleSouvenirs])
+  }, [displayedSouvenirs])
+
+  const toggleSelected = (id: string) => {
+    setSelectedIds((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const bulkCompletion = async (completed: boolean) => {
+    const items = souvenirs.filter((item) => selectedIds.has(item.id))
+    if (items.length === 0) return
+    setSavingId('bulk')
+    setFeedback(null)
+    try {
+      const responses = await Promise.all(items.map((item) => fetch(
+        `/api/souvenirs/${encodeURIComponent(item.id)}/completion`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ completed }),
+        },
+      ).then(responseJson<Souvenir>)))
+      const savedById = new Map(responses.map((item) => [item.id, item]))
+      setSouvenirs((current) => current.map((item) => savedById.get(item.id) ?? item))
+      setPending((current) => {
+        const next = { ...current }
+        for (const item of items) delete next[item.id]
+        return next
+      })
+      setSelectedIds(new Set())
+      setFeedback({ error: false, message: `Updated ${responses.length} souvenirs.` })
+    } catch (error) {
+      setFeedback({
+        error: true,
+        message: error instanceof Error ? error.message : 'Could not complete the bulk update.',
+      })
+    } finally {
+      setSavingId(null)
+    }
+  }
+
+  const notify = (message: string) => {
+    setFeedback({ error: false, message })
+    if ('Notification' in window && Notification.permission === 'granted') {
+      new Notification('Souvenir Ledger', { body: message })
+    }
+  }
+
+  const updateDetailMeta = (patch: Partial<(typeof itemMetadata)[string]>) => {
+    if (!detailItem) return
+    setItemMetadata((current) => {
+      const currentMeta = current[detailItem.id] ?? {
+        wishlist: false,
+        priority: 'none',
+        notes: '',
+        group: '',
+      }
+
+      const next = {
+        ...current,
+        [detailItem.id]: {
+          ...currentMeta,
+          ...patch,
+        }
+      }
+      localStorage.setItem('ledger:item-meta', JSON.stringify(next))
+      window.dispatchEvent(new CustomEvent('ledger-storage-change', { detail: 'ledger:item-meta' }))
+      const metadata = next[detailItem.id]
+      void apiRequest(`/api/souvenirs/${encodeURIComponent(detailItem.id)}/preferences`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          wishlist: metadata.wishlist,
+          priority: { none: 0, low: 1, medium: 3, high: 5 }[metadata.priority],
+          notes: metadata.notes,
+          group: metadata.group,
+        }),
+      }).catch((error: unknown) => setFeedback({
+        error: true,
+        message: error instanceof Error ? error.message : 'Could not save souvenir preferences.',
+      }))
+      return next
+    })
+  }
+
+  const handleAdvancedItems = useCallback((items: Souvenir[]) => {
+    setAdvancedItems(items)
+    setAdvancedReady(true)
+  }, [])
 
   const toggleTag = (tag: string) => {
     setSelectedTags((current) =>
@@ -754,7 +866,7 @@ function App() {
         : 'Unclassified'
 
     return (
-      <article className={`souvenir-card${item.completed ? ' is-completed' : ''}`} key={item.id}>
+      <article className={`souvenir-card${item.completed ? ' is-completed' : ''}${selectedIds.has(item.id) ? ' is-selected' : ''}`} key={item.id}>
         <div className="card-topline">
           <div className="card-badges">
             <span className="card-category">{item.primaryCategory || item.category || 'UNCATEGORIZED'}</span>
@@ -788,6 +900,10 @@ function App() {
           <p className="collected-at">Collected {collectedAt}</p>
         )}
         <div className="card-footer">
+          <label className="selection-control">
+            <input type="checkbox" checked={selectedIds.has(item.id)} onChange={() => toggleSelected(item.id)} />
+            Select
+          </label>
           <label className="completion-control">
             <input
               type="checkbox"
@@ -804,13 +920,14 @@ function App() {
           >
             {savingId === item.id ? 'Saving…' : 'Save'}
           </button>
+          <button className="detail-button" type="button" onClick={() => setDetailItem(item)}>Details</button>
         </div>
       </article>
     )
   }
 
   return (
-    <main className="app-shell">
+    <main className="app-shell" data-view-mode={viewMode}>
       <header className="topbar">
         <a className="brand" href="/" aria-label="Souvenir Ledger home">
           <span className="brand-mark" aria-hidden="true">S</span>
@@ -845,6 +962,22 @@ function App() {
           </a>
         </div>
       </section>
+
+      <CollectionTools
+        souvenirs={souvenirs}
+        heroes={heroes}
+        account={account}
+        transactions={pointTransactions}
+        baseItems={visibleSouvenirs}
+        onVisibleChange={handleAdvancedItems}
+        onViewModeChange={setViewMode}
+        selectedIds={selectedIds}
+        onToggleSelected={toggleSelected}
+        onOpenDetail={setDetailItem}
+        onBulkCompletion={bulkCompletion}
+        onNotify={notify}
+        onAccountRefresh={() => void loadCatalog()}
+      />
 
       <details className="points-section" open>
         <summary className="points-section-summary">
@@ -1307,7 +1440,7 @@ function App() {
         ))}
         <div className="catalog-view-actions">
           <span className="result-count">
-            {visibleSouvenirs.length} {visibleSouvenirs.length === 1 ? 'result' : 'results'}
+            {displayedSouvenirs.length} {displayedSouvenirs.length === 1 ? 'result' : 'results'}
           </span>
           <button
             type="button"
@@ -1442,11 +1575,13 @@ function App() {
             Import a catalog
           </button>
         </div>
-      ) : visibleSouvenirs.length === 0 ? (
+      ) : displayedSouvenirs.length === 0 ? (
         <div className="empty-state compact-empty">
           <h2>No matches found</h2>
           <p>Try another search or choose a different completion filter.</p>
         </div>
+      ) : viewMode === 'table' ? (
+        <div className="workspace-table-standin" aria-label="Use the table view in Collection Workspace" />
       ) : groupByCategory ? (
         <section className="category-groups" aria-label="Souvenirs grouped by primary category">
           {souvenirGroups.map(([category, items], index) => {
@@ -1477,6 +1612,33 @@ function App() {
         <span>Stored on this device · SQLite</span>
         <a href="/api/export?format=json" download>Download JSON backup</a>
       </footer>
+
+      {detailItem && (
+        <div className="detail-modal-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setDetailItem(null)
+        }}>
+          <section className="detail-modal" role="dialog" aria-modal="true" aria-labelledby="detail-title">
+            <button className="modal-close" type="button" aria-label="Close souvenir details" onClick={() => setDetailItem(null)}>×</button>
+            <div className="detail-heading">
+              <CatalogImage src={detailItem.iconUrl} className="detail-icon" fallback="✦" />
+              <div><p className="eyebrow">{detailItem.primaryCategory || detailItem.category}</p><h2 id="detail-title">{detailItem.name}</h2></div>
+            </div>
+            <p>{detailItem.description || 'No description available.'}</p>
+            <div className="detail-badges"><span>{detailItem.completed ? 'Collected' : 'To find'}</span><span>{detailItem.poolType === 'hero_exclusive' ? 'Hero exclusive' : 'Shared'}</span></div>
+            <dl className="detail-facts">
+              <div><dt>Heroes</dt><dd>{detailItem.heroes.map((hero) => hero.name).join(', ') || 'Unassigned'}</dd></div>
+              <div><dt>Tags</dt><dd>{detailItem.tags.join(', ') || 'None'}</dd></div>
+              <div><dt>Collected</dt><dd>{formatCollectedAt(detailItem.collectedAt) ?? 'Not yet'}</dd></div>
+            </dl>
+            <div className="detail-controls">
+              <label><input type="checkbox" checked={itemMetadata[detailItem.id]?.wishlist ?? false} onChange={(event) => updateDetailMeta({ wishlist: event.target.checked })} />Wishlist</label>
+              <label>Priority<select value={itemMetadata[detailItem.id]?.priority ?? 'none'} onChange={(event) => updateDetailMeta({ priority: event.target.value })}><option value="none">None</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
+              <label>Group<input value={itemMetadata[detailItem.id]?.group ?? ''} onChange={(event) => updateDetailMeta({ group: event.target.value })} /></label>
+              <label className="detail-notes">Notes<textarea value={itemMetadata[detailItem.id]?.notes ?? ''} onChange={(event) => updateDetailMeta({ notes: event.target.value })} /></label>
+            </div>
+          </section>
+        </div>
+      )}
     </main>
   )
 }
