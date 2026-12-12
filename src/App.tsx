@@ -1176,6 +1176,7 @@ function App() {
                     manual_adjustment: 'Manual adjustment',
                     upgrade: 'Level upgrade',
                     hero_unlock: 'Hero unlock',
+                    session_removed: 'Session removed',
                     reversal: 'Reversal',
                   }[transaction.actionType]
                   const canReverse =
@@ -1581,7 +1582,41 @@ function App() {
           <p>Try another search or choose a different completion filter.</p>
         </div>
       ) : viewMode === 'table' ? (
-        <div className="workspace-table-standin" aria-label="Use the table view in Collection Workspace" />
+        <div className="catalog-table-wrap">
+          <table className="catalog-table">
+            <thead>
+              <tr>
+                <th scope="col">Select</th>
+                <th scope="col">Souvenir</th>
+                <th scope="col">Category</th>
+                <th scope="col">Heroes</th>
+                <th scope="col">Status</th>
+                <th scope="col">Priority</th>
+              </tr>
+            </thead>
+            <tbody>
+              {displayedSouvenirs.map((item) => (
+                <tr key={item.id}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      checked={selectedIds.has(item.id)}
+                      onChange={() => toggleSelected(item.id)}
+                      aria-label={`Select ${item.name}`}
+                    />
+                  </td>
+                  <th scope="row">
+                    <button type="button" onClick={() => setDetailItem(item)}>{item.name}</button>
+                  </th>
+                  <td>{item.primaryCategory || item.category || 'Uncategorized'}</td>
+                  <td>{item.heroes.map((hero) => hero.name).join(', ') || 'Unassigned'}</td>
+                  <td>{item.completed ? 'Collected' : 'To find'}</td>
+                  <td>{itemMetadata[item.id]?.priority ?? 'none'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : groupByCategory ? (
         <section className="category-groups" aria-label="Souvenirs grouped by primary category">
           {souvenirGroups.map(([category, items], index) => {
@@ -1624,11 +1659,15 @@ function App() {
               <div><p className="eyebrow">{detailItem.primaryCategory || detailItem.category}</p><h2 id="detail-title">{detailItem.name}</h2></div>
             </div>
             <p>{detailItem.description || 'No description available.'}</p>
+            {detailItem.summary && <p className="detail-summary">{detailItem.summary}</p>}
             <div className="detail-badges"><span>{detailItem.completed ? 'Collected' : 'To find'}</span><span>{detailItem.poolType === 'hero_exclusive' ? 'Hero exclusive' : 'Shared'}</span></div>
             <dl className="detail-facts">
               <div><dt>Heroes</dt><dd>{detailItem.heroes.map((hero) => hero.name).join(', ') || 'Unassigned'}</dd></div>
               <div><dt>Tags</dt><dd>{detailItem.tags.join(', ') || 'None'}</dd></div>
               <div><dt>Collected</dt><dd>{formatCollectedAt(detailItem.collectedAt) ?? 'Not yet'}</dd></div>
+              <div><dt>Chapter</dt><dd>{detailItem.chapter ?? 'Not specified'}</dd></div>
+              <div><dt>Cooldown</dt><dd>{detailItem.cooldown === null || detailItem.cooldown === undefined ? 'None' : `${detailItem.cooldown}s`}</dd></div>
+              <div><dt>Augments</dt><dd>{detailItem.augmentIds?.join(', ') || 'None'}</dd></div>
             </dl>
             <div className="detail-controls">
               <label><input type="checkbox" checked={itemMetadata[detailItem.id]?.wishlist ?? false} onChange={(event) => updateDetailMeta({ wishlist: event.target.checked })} />Wishlist</label>

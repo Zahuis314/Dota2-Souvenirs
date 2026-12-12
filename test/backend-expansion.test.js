@@ -41,6 +41,20 @@ test('profiles and per-profile planning data persist with validation and audit h
   assert.equal(profileResponse.status, 201)
   assert.deepEqual(await profileResponse.json(), { id: 'main', name: 'Main Account', active: false })
 
+  const activateProfile = await fetch(`${baseUrl}/api/profiles/main/active`, { method: 'PUT' })
+  assert.equal(activateProfile.status, 200)
+  assert.equal((await fetch(`${baseUrl}/api/account`).then((response) => response.json())).points, 1)
+  const profilePoints = await fetch(`${baseUrl}/api/account/points`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ amount: 10 }),
+  })
+  assert.equal(profilePoints.status, 200)
+  assert.equal((await profilePoints.json()).points, 11)
+  await fetch(`${baseUrl}/api/profiles/default/active`, { method: 'PUT' })
+  assert.equal((await fetch(`${baseUrl}/api/account`).then((response) => response.json())).points, 1)
+  await fetch(`${baseUrl}/api/profiles/main/active`, { method: 'PUT' })
+
   const preferenceResponse = await fetch(`${baseUrl}/api/souvenirs/moon-token/preferences`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -48,6 +62,14 @@ test('profiles and per-profile planning data persist with validation and audit h
   })
   assert.equal(preferenceResponse.status, 200)
   assert.equal((await preferenceResponse.json()).priority, 4)
+
+  const heroPreferenceResponse = await fetch(`${baseUrl}/api/heroes/arc_warden/preferences`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ group: 'Core', notes: 'Prioritize this hero.' }),
+  })
+  assert.equal(heroPreferenceResponse.status, 200)
+  assert.equal((await fetch(`${baseUrl}/api/heroes/preferences`).then((response) => response.json()))[0].group, 'Core')
 
   const invalidPreference = await fetch(`${baseUrl}/api/souvenirs/moon-token/preferences`, {
     method: 'PUT',
@@ -107,7 +129,11 @@ test('profiles and per-profile planning data persist with validation and audit h
   })
   assert.equal((await fetch(`${baseUrl}/api/goals`).then((response) => response.json())).length, 1)
   assert.equal((await fetch(`${baseUrl}/api/sessions`).then((response) => response.json())).length, 1)
-  assert.equal((await fetch(`${baseUrl}/api/account`).then((response) => response.json())).points, 36)
+  assert.equal((await fetch(`${baseUrl}/api/account`).then((response) => response.json())).points, 46)
+  const deleteSession = await fetch(`${baseUrl}/api/sessions/session-1`, { method: 'DELETE' })
+  assert.equal(deleteSession.status, 200)
+  assert.deepEqual(await deleteSession.json(), { deleted: 'session-1', pointsRemoved: 35, balanceAfter: 11 })
+  assert.equal((await fetch(`${baseUrl}/api/account`).then((response) => response.json())).points, 11)
   assert.equal((await fetch(`${baseUrl}/api/account/snapshots`).then((response) => response.json())).length, 1)
   assert.equal((await fetch(`${baseUrl}/api/filter-presets`).then((response) => response.json())).length, 1)
   assert.equal((await fetch(`${baseUrl}/api/ui-preferences`).then((response) => response.json())).preferences.theme, 'dark')
@@ -177,6 +203,38 @@ test('import preview reports conflicts and apply supports resolution', async (co
     method: 'POST',
     headers: { 'Content-Type': 'text/plain' },
     body: source,
+  })
+
+  test('catalog apply, maintenance, and share snapshot expose operational tools', async (context) => {
+    const { database, baseUrl } = await startDatabase(context)
+
+    const shareResponse = await fetch(`${baseUrl}/api/share`)
+    assert.equal(shareResponse.status, 200)
+    const share = await shareResponse.json()
+    assert.equal(share.collection.total, 1)
+    assert.equal(share.collection.completed, 0)
+
+    const compactResponse = await fetch(`${baseUrl}/api/database/compact`, { method: 'POST' })
+    assert.equal(compactResponse.status, 200)
+    assert.equal((await compactResponse.json()).compacted, true)
+
+    database.setCompletion('moon-token', true)
+    const resetCollection = await fetch(`${baseUrl}/api/database/reset-collection`, { method: 'POST' })
+    assert.equal(resetCollection.status, 200)
+    assert.equal(database.list()[0].completed, false)
+
+    database.addPoints(100)
+    const resetAccount = await fetch(`${baseUrl}/api/database/reset-account`, { method: 'POST' })
+    assert.equal(resetAccount.status, 200)
+    assert.deepEqual({
+      level: database.getAccount().level,
+      points: database.getAccount().points,
+    }, { level: 34, points: 1 })
+    assert.deepEqual(database.listPointTransactions(), [])
+
+    const applyResponse = await fetch(`${baseUrl}/api/catalog/apply`, { method: 'POST' })
+    assert.equal(applyResponse.status, 200)
+    assert.ok((await applyResponse.json()).souvenirCount > 1)
   })
   assert.equal(previewResponse.status, 200)
   const preview = await previewResponse.json()

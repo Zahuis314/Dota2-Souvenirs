@@ -3,10 +3,33 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseImport, serializeCsv } from './catalog.js'
+import { loadDataDirectory } from './data-loader.js'
 
 export function createApi(database) {
   const app = express()
   const json = express.json({ limit: '20mb' })
+
+  app.disable('x-powered-by')
+  app.use((_request, response, next) => {
+    response.setHeader('X-Content-Type-Options', 'nosniff')
+    response.setHeader('X-Frame-Options', 'DENY')
+    response.setHeader('Referrer-Policy', 'no-referrer')
+    response.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'")
+    next()
+  })
+  app.use((request, response, next) => {
+    const startedAt = process.hrtime.bigint()
+    response.on('finish', () => {
+      const durationMs = Number(process.hrtime.bigint() - startedAt) / 1_000_000
+      console.log(JSON.stringify({
+        method: request.method,
+        path: request.path,
+        status: response.statusCode,
+        durationMs: Math.round(durationMs * 100) / 100,
+      }))
+    })
+    next()
+  })
 
   const respondDatabaseError = (response, error) => response.status(400).json({
     error: error instanceof Error ? error.message : 'The request could not be completed.',
@@ -370,6 +393,21 @@ export function createApi(database) {
     }
   })
 
+  app.get('/api/heroes/preferences', (request, response) => {
+    try {
+      response.json(database.listHeroPreferences(profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.put('/api/heroes/:id/preferences', json, (request, response) => {
+    try {
+      response.json(database.setHeroPreference(request.params.id, request.body, profileId(request)))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+
   app.get('/api/goals', (request, response) => {
     try {
       response.json(database.listGoals(profileId(request)))
@@ -523,6 +561,48 @@ export function createApi(database) {
     } catch (error) {
       respondDatabaseError(response, error)
     }
+  })
+  app.post('/api/catalog/apply', (_request, response) => {
+    try {
+      const currentFile = fileURLToPath(import.meta.url)
+      const dataDirectory = path.resolve(path.dirname(currentFile), '..', 'data', 'v2')
+      response.json(loadDataDirectory(dataDirectory, database))
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+
+  app.post('/api/database/compact', (_request, response) => response.json(database.compactDatabase()))
+  app.post('/api/database/reset-collection', (_request, response) => {
+    try {
+      response.json(database.resetCollectionProgress())
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+  app.post('/api/database/reset-account', (_request, response) => {
+    try {
+      response.json(database.resetAccount())
+    } catch (error) {
+      respondDatabaseError(response, error)
+    }
+  })
+
+  app.get('/api/share', (_request, response) => {
+    const backup = database.backup()
+    response.json({
+      generatedAt: backup.createdAt,
+      account: backup.account,
+      collection: {
+        total: backup.souvenirs.length,
+        completed: backup.souvenirs.filter((item) => item.completed).length,
+      },
+      heroes: backup.heroes.map((hero) => ({
+        id: hero.id,
+        name: hero.name,
+        unlocked: hero.unlocked,
+      })),
+    })
   })
 
   app.post('/api/import/preview', express.text({ type: '*/*', limit: '5mb' }), (request, response) => {

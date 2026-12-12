@@ -48,6 +48,7 @@ export function createDatabase(filename) {
     CREATE INDEX IF NOT EXISTS souvenir_heroes_by_hero ON souvenir_heroes(hero_id);
     CREATE TABLE IF NOT EXISTS account_point_transactions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      profile_id TEXT NOT NULL DEFAULT 'default' REFERENCES profiles(id) ON DELETE CASCADE,
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
       action_type TEXT NOT NULL,
       points_delta INTEGER NOT NULL,
@@ -98,6 +99,10 @@ export function createDatabase(filename) {
     db.exec('ALTER TABLE account_state ADD COLUMN average_match_minutes REAL NOT NULL DEFAULT 40 CHECK (average_match_minutes > 0)')
   }
   initializeFeatureSchema(db)
+  const transactionColumns = new Set(db.pragma('table_info(account_point_transactions)').map((column) => column.name))
+  if (!transactionColumns.has('profile_id')) {
+    db.exec("ALTER TABLE account_point_transactions ADD COLUMN profile_id TEXT NOT NULL DEFAULT 'default'")
+  }
   const features = createFeatureDatabase(db)
 
   const readItem = (row) => {
@@ -140,6 +145,9 @@ export function createDatabase(filename) {
     WHERE id = ?
   `)
   const saveHeroUnlock = db.prepare('UPDATE heroes SET unlocked = ? WHERE id = ?')
+  const activeProfileId = () => db.prepare(`
+    SELECT active_profile_id AS activeProfileId FROM app_state WHERE id = 1
+  `).get()?.activeProfileId
   const selectAccount = db.prepare(`
     SELECT
       level,
@@ -148,27 +156,28 @@ export function createDatabase(filename) {
       points_per_win AS pointsPerWin,
       points_per_loss AS pointsPerLoss,
       average_match_minutes AS averageMatchMinutes
-    FROM account_state
-    WHERE id = 1
+    FROM profile_accounts
+    WHERE profile_id = ?
   `)
-  const saveAccountPoints = db.prepare('UPDATE account_state SET points = ? WHERE id = 1')
+  const saveAccountPoints = db.prepare('UPDATE profile_accounts SET points = ? WHERE profile_id = ?')
   const saveAccountSettings = db.prepare(`
-    UPDATE account_state
+    UPDATE profile_accounts
     SET level = ?, points = ?, next_upgrade_cost = ?
-    WHERE id = 1
+    WHERE profile_id = ?
   `)
   const saveGameRewards = db.prepare(`
-    UPDATE account_state
+    UPDATE profile_accounts
     SET points_per_win = ?, points_per_loss = ?, average_match_minutes = ?
-    WHERE id = 1
+    WHERE profile_id = ?
   `)
   const upgradeAccountRow = db.prepare(`
-    UPDATE account_state
+    UPDATE profile_accounts
     SET level = level + 1, points = points - ?, next_upgrade_cost = ?
-    WHERE id = 1
+    WHERE profile_id = ?
   `)
   const insertPointTransaction = db.prepare(`
     INSERT INTO account_point_transactions (
+      profile_id,
       action_type,
       points_delta,
       balance_after,
@@ -180,11 +189,12 @@ export function createDatabase(filename) {
       reversible,
       reversal_of_id
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   const selectPointTransaction = db.prepare(`
     SELECT
       id,
+      profile_id AS profileId,
       created_at AS createdAt,
       action_type AS actionType,
       points_delta AS pointsDelta,
@@ -198,14 +208,15 @@ export function createDatabase(filename) {
       reversible,
       reversal_of_id AS reversalOfId
     FROM account_point_transactions
-    WHERE id = ?
+    WHERE id = ? AND profile_id = ?
   `)
   const markPointTransactionReversed = db.prepare(`
-    UPDATE account_point_transactions SET reversed = 1 WHERE id = ?
+    UPDATE account_point_transactions SET reversed = 1 WHERE id = ? AND profile_id = ?
   `)
   const selectPointTransactions = db.prepare(`
     SELECT
       id,
+      profile_id AS profileId,
       created_at AS createdAt,
       action_type AS actionType,
       points_delta AS pointsDelta,
@@ -219,6 +230,7 @@ export function createDatabase(filename) {
       reversible,
       reversal_of_id AS reversalOfId
     FROM account_point_transactions
+    WHERE profile_id = ?
     ORDER BY created_at DESC, id DESC
   `)
   const existingItem = db.prepare('SELECT 1 FROM souvenirs WHERE id = ?')
@@ -305,6 +317,7 @@ export function createDatabase(filename) {
     reversalOfId = null,
   }) {
     const result = insertPointTransaction.run(
+      activeProfileId(),
       actionType,
       pointsDelta,
       balanceAfter,
@@ -316,21 +329,22 @@ export function createDatabase(filename) {
       Number(reversible),
       reversalOfId,
     )
-    return readPointTransaction(selectPointTransaction.get(result.lastInsertRowid))
+    return readPointTransaction(selectPointTransaction.get(result.lastInsertRowid, activeProfileId()))
   }
 
   function listPointTransactions() {
-    return selectPointTransactions.all().map(readPointTransaction)
+    return selectPointTransactions.all(activeProfileId()).map(readPointTransaction)
   }
 
   function reversePointTransaction(id) {
     return db.transaction((transactionId) => {
-      const transaction = readPointTransaction(selectPointTransaction.get(transactionId))
+      const profileId = activeProfileId()
+      const transaction = readPointTransaction(selectPointTransaction.get(transactionId, profileId))
       if (!transaction) return { status: 'not_found' }
       if (transaction.reversed) return { status: 'already_reversed' }
       if (!transaction.reversible) return { status: 'not_reversible' }
 
-      const currentAccount = selectAccount.get()
+      const currentAccount = selectAccount.get(profileId)
       const currentEffect = accountEffect(getAccount())
       let effectMatches = false
       if (transaction.effectType === 'points') {
@@ -355,15 +369,16 @@ export function createDatabase(filename) {
           transaction.effectBefore.level,
           transaction.effectBefore.points,
           transaction.effectBefore.nextUpgradeCost,
+          profileId,
         )
       } else if (transaction.effectType === 'hero') {
         saveHeroUnlock.run(Number(transaction.effectBefore.unlocked), transaction.effectId)
-        saveAccountPoints.run(updatedPoints)
+        saveAccountPoints.run(updatedPoints, profileId)
       } else {
-        saveAccountPoints.run(updatedPoints)
+        saveAccountPoints.run(updatedPoints, profileId)
       }
 
-      markPointTransactionReversed.run(transactionId)
+      markPointTransactionReversed.run(transactionId, profileId)
       recordPointTransaction({
         actionType: 'reversal',
         pointsDelta: reversedPoints,
@@ -388,7 +403,8 @@ export function createDatabase(filename) {
         (total, hero, index) => total + (!hero.unlocked && records[index].unlocked ? HERO_UNLOCK_COST : 0),
         0,
       )
-      const currentAccount = selectAccount.get()
+      const profileId = activeProfileId()
+      const currentAccount = selectAccount.get(profileId)
       if (currentAccount.points < pointsSpent) {
         return {
           status: 'insufficient_points',
@@ -399,7 +415,7 @@ export function createDatabase(filename) {
       for (const { id, unlocked } of records) {
         saveHeroUnlock.run(Number(unlocked), id)
       }
-      if (pointsSpent > 0) saveAccountPoints.run(currentAccount.points - pointsSpent)
+      if (pointsSpent > 0) saveAccountPoints.run(currentAccount.points - pointsSpent, profileId)
       let pointsBeforeUnlock = currentAccount.points
       for (let index = 0; index < records.length; index += 1) {
         const record = records[index]
@@ -427,7 +443,7 @@ export function createDatabase(filename) {
   }
 
   function getAccount() {
-    const account = selectAccount.get()
+    const account = selectAccount.get(activeProfileId())
     const nextUpgradeCost = account.level >= MAX_ACCOUNT_LEVEL
       ? null
       : account.nextUpgradeCost ?? INITIAL_UPGRADE_COST + (account.level - INITIAL_ACCOUNT_LEVEL) * UPGRADE_COST_INCREMENT
@@ -442,7 +458,7 @@ export function createDatabase(filename) {
   function setAccount({ level, points, nextUpgradeCost }) {
     return db.transaction(() => {
       const before = accountEffect(getAccount())
-      saveAccountSettings.run(level, points, nextUpgradeCost)
+      saveAccountSettings.run(level, points, nextUpgradeCost, activeProfileId())
       const after = accountEffect(getAccount())
       const pointsDelta = points - before.points
       if (pointsDelta !== 0) {
@@ -462,17 +478,17 @@ export function createDatabase(filename) {
 
   function setGameRewards({ pointsPerWin, pointsPerLoss, averageMatchMinutes }) {
     return db.transaction(() => {
-      saveGameRewards.run(pointsPerWin, pointsPerLoss, averageMatchMinutes)
+      saveGameRewards.run(pointsPerWin, pointsPerLoss, averageMatchMinutes, activeProfileId())
       return getAccount()
     })()
   }
 
   function addPoints(amount) {
     return db.transaction((points) => {
-      const account = selectAccount.get()
+      const account = selectAccount.get(activeProfileId())
       const updatedPoints = account.points + points
       if (!Number.isSafeInteger(updatedPoints)) return null
-      saveAccountPoints.run(updatedPoints)
+      saveAccountPoints.run(updatedPoints, activeProfileId())
       recordPointTransaction({
         actionType: 'points_added',
         pointsDelta: points,
@@ -488,7 +504,7 @@ export function createDatabase(filename) {
 
   function upgradeAccount() {
     return db.transaction(() => {
-      const account = selectAccount.get()
+      const account = selectAccount.get(activeProfileId())
       if (account.level >= MAX_ACCOUNT_LEVEL) {
         return { status: 'max_level', account: getAccount() }
       }
@@ -505,7 +521,7 @@ export function createDatabase(filename) {
         ? null
         : cost + UPGRADE_COST_INCREMENT
       const before = accountEffect(getAccount())
-      upgradeAccountRow.run(cost, nextUpgradeCost)
+      upgradeAccountRow.run(cost, nextUpgradeCost, activeProfileId())
       const after = accountEffect(getAccount())
       recordPointTransaction({
         actionType: 'upgrade',

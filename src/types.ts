@@ -20,7 +20,7 @@ export type Account = {
 export type PointTransaction = {
   id: number
   createdAt: string
-  actionType: 'points_added' | 'manual_adjustment' | 'upgrade' | 'hero_unlock' | 'reversal'
+  actionType: 'points_added' | 'manual_adjustment' | 'upgrade' | 'hero_unlock' | 'session_removed' | 'reversal'
   pointsDelta: number
   balanceAfter: number
   description: string
@@ -49,6 +49,11 @@ export type Souvenir = {
   description: string
   completed: boolean
   collectedAt: string | null
+  chapter?: number | null
+  cooldown?: number | null
+  augmentIds?: string[]
+  summary?: string
+  slug?: string
   iconUrl: string
   poolType: string
   tags: string[]

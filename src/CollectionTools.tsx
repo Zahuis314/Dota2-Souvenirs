@@ -8,8 +8,9 @@ type SortMode = 'name' | 'category' | 'completion' | 'priority'
 type Priority = 'none' | 'low' | 'medium' | 'high'
 type Profile = { id: string; name: string; active: boolean }
 type ItemMeta = { wishlist: boolean; priority: Priority; notes: string; group: string }
+type HeroMeta = { heroId: string; group: string; notes: string }
 type FilterPreset = { id: string; name: string; filters: AdvancedFilters }
-type CollectionGoal = { id: string; label: string; target: number; deadline: string }
+type CollectionGoal = { id: string; label: string; target: number; category: string; deadline: string }
 type SessionLog = {
   id: string
   createdAt: string
@@ -19,8 +20,16 @@ type SessionLog = {
   note: string
 }
 type RuleProfile = { id: string; name: string; win: number; loss: number; minutes: number }
-type Snapshot = { id: string; createdAt: string; points: number; completed: number; total: number }
-type ServerGoal = { id: string; name: string; targetCount: number; deadline: string | null }
+type Snapshot = {
+  id: string
+  createdAt: string
+  level: number
+  points: number
+  nextUpgradeCost: number | null
+  completed: number
+  total: number
+}
+type ServerGoal = { id: string; name: string; targetCount: number; category: string; deadline: string | null }
 type ServerSession = {
   id: string
   startedAt: string
@@ -32,7 +41,9 @@ type ServerSession = {
 type ServerSnapshot = {
   id: string
   capturedAt: string
+  level: number
   points: number
+  nextUpgradeCost: number | null
   metadata: { completed?: number; total?: number }
 }
 type ServerRuleProfile = {
@@ -66,6 +77,11 @@ type AdvancedFilters = {
   tag: string
   wishlist: 'all' | 'yes' | 'no'
   priority: Priority | 'all'
+  collectedFrom: string
+  collectedTo: string
+  chapter: string
+  cooldown: 'all' | 'none' | 'short' | 'long'
+  collectionAge: 'all' | 'recent' | 'never'
   sort: SortMode
 }
 
@@ -78,6 +94,11 @@ const EMPTY_FILTERS: AdvancedFilters = {
   tag: '',
   wishlist: 'all',
   priority: 'all',
+  collectedFrom: '',
+  collectedTo: '',
+  chapter: '',
+  cooldown: 'all',
+  collectionAge: 'all',
   sort: 'name',
 }
 
@@ -90,6 +111,7 @@ const DEFAULT_PREFS: UiPreferences = {
 }
 
 const priorityRank: Record<Priority, number> = { none: 0, low: 1, medium: 2, high: 3 }
+const RECENT_CUTOFF = Date.now() - 7 * 24 * 60 * 60 * 1000
 
 function formatDate(value: string) {
   const date = new Date(value)
@@ -130,6 +152,7 @@ export default function CollectionTools({
   onAccountRefresh: () => void
 }) {
   const [metadata, setMetadata] = usePersistentState<Record<string, ItemMeta>>('ledger:item-meta', {})
+  const [heroMetadata, setHeroMetadata] = useState<Record<string, HeroMeta>>({})
   const [presets, setPresets] = usePersistentState<FilterPreset[]>('ledger:filter-presets', [])
   const [goals, setGoals] = usePersistentState<CollectionGoal[]>('ledger:goals', [])
   const [sessions, setSessions] = usePersistentState<SessionLog[]>('ledger:sessions', [])
@@ -138,12 +161,17 @@ export default function CollectionTools({
   const [preferences, setPreferences] = usePersistentState<UiPreferences>('ledger:preferences', DEFAULT_PREFS)
   const [profiles, setProfiles] = useState<Profile[]>([])
   const [accountProfileDraft, setAccountProfileDraft] = useState({ id: '', name: '' })
-  const [filters, setFilters] = useState<AdvancedFilters>(EMPTY_FILTERS)
-  const [viewMode, setViewMode] = useState<ViewMode>('cards')
+  const [filters, setFilters] = usePersistentState<AdvancedFilters>('ledger:advanced-filters', EMPTY_FILTERS)
+  const [viewMode, setViewMode] = usePersistentState<ViewMode>('ledger:view-mode', 'cards')
   const [activePanel, setActivePanel] = useState('overview')
   const [presetName, setPresetName] = useState('')
-  const [goalDraft, setGoalDraft] = useState({ label: '', target: '', deadline: '' })
-  const [sessionDraft, setSessionDraft] = useState({ outcome: 'win' as 'win' | 'loss', minutes: '40', note: '' })
+  const [goalDraft, setGoalDraft] = useState({ label: '', target: '', category: '', deadline: '' })
+  const [sessionDraft, setSessionDraft] = useState({
+    outcome: 'win' as 'win' | 'loss',
+    minutes: '40',
+    points: '0',
+    note: '',
+  })
   const [profileDraft, setProfileDraft] = useState({ name: '', win: '0', loss: '0', minutes: '40' })
   const [historyFilter, setHistoryFilter] = useState('all')
   const [historyDirection, setHistoryDirection] = useState('all')
@@ -180,6 +208,17 @@ export default function CollectionTools({
     }).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save souvenir preferences.'))
   }
 
+  const updateHeroMeta = (heroId: string, patch: Partial<HeroMeta>) => {
+    const current = heroMetadata[heroId] ?? { heroId, group: '', notes: '' }
+    const next = { ...current, ...patch }
+    setHeroMetadata((values) => ({ ...values, [heroId]: next }))
+    void apiRequest(`/api/heroes/${encodeURIComponent(heroId)}/preferences`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ group: next.group, notes: next.notes }),
+    }).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save hero preferences.'))
+  }
+
   useEffect(() => {
     let active = true
     Promise.all([
@@ -192,7 +231,8 @@ export default function CollectionTools({
       apiRequest<ServerRuleProfile[]>('/api/point-rule-profiles'),
       apiRequest<{ preferences: UiPreferences }>('/api/ui-preferences'),
       apiRequest<ActivityEntry[]>('/api/activity'),
-    ]).then(([serverProfiles, serverPreferences, serverGoals, serverSessions, serverSnapshots, serverPresets, serverRuleProfiles, serverUi, serverActivity]) => {
+      apiRequest<HeroMeta[]>('/api/heroes/preferences'),
+    ]).then(([serverProfiles, serverPreferences, serverGoals, serverSessions, serverSnapshots, serverPresets, serverRuleProfiles, serverUi, serverActivity, serverHeroPreferences]) => {
       if (!active) return
       setProfiles(serverProfiles)
       setMetadata(Object.fromEntries(serverPreferences.map((item) => [item.souvenirId, {
@@ -205,6 +245,7 @@ export default function CollectionTools({
         id: goal.id,
         label: goal.name,
         target: goal.targetCount,
+        category: goal.category,
         deadline: goal.deadline ?? '',
       })))
       setSessions(serverSessions.map((session) => ({
@@ -218,12 +259,15 @@ export default function CollectionTools({
       setSnapshots(serverSnapshots.map((snapshot) => ({
         id: snapshot.id,
         createdAt: snapshot.capturedAt,
+        level: snapshot.level,
         points: snapshot.points,
+        nextUpgradeCost: snapshot.nextUpgradeCost,
         completed: snapshot.metadata.completed ?? 0,
         total: snapshot.metadata.total ?? 0,
       })))
       setPresets(serverPresets)
       setActivity(serverActivity)
+      setHeroMetadata(Object.fromEntries(serverHeroPreferences.map((item) => [item.heroId, item])))
       setRuleProfiles(serverRuleProfiles.map((profile) => ({
         id: profile.id,
         name: profile.name,
@@ -275,8 +319,10 @@ export default function CollectionTools({
   const categories = useMemo(() => [...new Set(souvenirs.map((item) => item.primaryCategory || item.category))]
     .filter(Boolean).sort(), [souvenirs])
   const tags = useMemo(() => [...new Set(souvenirs.flatMap((item) => item.tags))].sort(), [souvenirs])
-  const groups = useMemo(() => [...new Set(Object.values(metadata).map((item) => item.group).filter(Boolean))]
-    .sort(), [metadata])
+  const groups = useMemo(() => [...new Set([
+    ...Object.values(metadata).map((item) => item.group),
+    ...Object.values(heroMetadata).map((item) => item.group),
+  ].filter(Boolean))].sort(), [heroMetadata, metadata])
 
   const advancedItems = useMemo(() => {
     const normalized = filters.query.trim().toLocaleLowerCase()
@@ -293,6 +339,19 @@ export default function CollectionTools({
       if (filters.tag && !item.tags.includes(filters.tag)) return false
       if (filters.wishlist !== 'all' && meta.wishlist !== (filters.wishlist === 'yes')) return false
       if (filters.priority !== 'all' && meta.priority !== filters.priority) return false
+      if (filters.collectedFrom && (!item.collectedAt || item.collectedAt < filters.collectedFrom)) return false
+      if (filters.collectedTo && (!item.collectedAt || item.collectedAt.slice(0, 10) > filters.collectedTo)) return false
+      if (filters.chapter && String(item.chapter ?? '') !== filters.chapter) return false
+      if (filters.cooldown !== 'all') {
+        const cooldown = item.cooldown
+        if (filters.cooldown === 'none' && cooldown !== null && cooldown !== undefined) return false
+        if (filters.cooldown === 'short' && (cooldown === null || cooldown === undefined || cooldown > 60)) return false
+        if (filters.cooldown === 'long' && (cooldown === null || cooldown === undefined || cooldown <= 60)) return false
+      }
+      if (filters.collectionAge === 'never' && item.collectedAt) return false
+      if (filters.collectionAge === 'recent') {
+        if (!item.collectedAt || Date.parse(item.collectedAt) < RECENT_CUTOFF) return false
+      }
       if (normalized && !`${item.name} ${item.description} ${item.category} ${item.tags.join(' ')} ${meta.notes} ${item.heroes.map((hero) => hero.name).join(' ')}`
         .toLocaleLowerCase().includes(normalized)) return false
       return true
@@ -340,9 +399,33 @@ export default function CollectionTools({
     && (historyDirection === 'all' || (historyDirection === 'gain' ? item.pointsDelta >= 0 : item.pointsDelta < 0))
     && (!historySearch || `${item.description} ${item.actionType}`.toLocaleLowerCase().includes(historySearch.toLocaleLowerCase())),
   )
+  const winSessions = sessions.filter((session) => session.outcome === 'win')
+  const lossSessions = sessions.filter((session) => session.outcome === 'loss')
+  const derivedRewards = {
+    win: winSessions.length
+      ? Math.round(winSessions.reduce((sum, session) => sum + session.points, 0) / winSessions.length)
+      : 0,
+    loss: lossSessions.length
+      ? Math.round(lossSessions.reduce((sum, session) => sum + session.points, 0) / lossSessions.length)
+      : 0,
+    minutes: sessions.length
+      ? Math.round(sessions.reduce((sum, session) => sum + session.minutes, 0) / sessions.length)
+      : 0,
+  }
+  const nextUpgradePoints = account ? Math.max(0, (account.nextUpgradeCost ?? 0) - account.points) : 0
   const projection = account
-    ? Math.ceil(Math.max(0, (account.nextUpgradeCost ?? 0) - account.points) / Math.max(1, account.pointsPerWin))
-    : 0
+    ? {
+        wins: Math.ceil(nextUpgradePoints / Math.max(1, account.pointsPerWin)),
+        losses: Math.ceil(nextUpgradePoints / Math.max(1, account.pointsPerLoss)),
+        minutes: Math.ceil(nextUpgradePoints / Math.max(1, account.pointsPerWin)) * account.averageMatchMinutes,
+      }
+    : { wins: 0, losses: 0, minutes: 0 }
+  const goalProgress = (goal: CollectionGoal) => {
+    const matching = goal.category
+      ? souvenirs.filter((item) => (item.primaryCategory || item.category) === goal.category)
+      : souvenirs
+    return matching.filter((item) => item.completed).length
+  }
 
   const applyPreset = (preset: FilterPreset) => setFilters(preset.filters)
   const savePreset = () => {
@@ -369,16 +452,17 @@ export default function CollectionTools({
         id: goal.id,
         name: goal.label,
         targetCount: goal.target,
+        category: goal.category,
         deadline: goal.deadline || null,
       }),
     }).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save the goal.'))
-    setGoalDraft({ label: '', target: '', deadline: '' })
+    setGoalDraft({ label: '', target: '', category: '', deadline: '' })
   }
   const logSession = (event: FormEvent) => {
     event.preventDefault()
     const minutes = Number(sessionDraft.minutes)
-    if (!Number.isFinite(minutes) || minutes <= 0 || !account) return
-    const points = sessionDraft.outcome === 'win' ? account.pointsPerWin : account.pointsPerLoss
+    const points = Number(sessionDraft.points)
+    if (!Number.isFinite(minutes) || minutes <= 0 || !Number.isSafeInteger(points) || points < 0 || !account) return
     const entry: SessionLog = {
       id: crypto.randomUUID(),
       createdAt: new Date().toISOString(),
@@ -402,7 +486,21 @@ export default function CollectionTools({
     }).then(() => onAccountRefresh())
       .catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save the session.'))
     onNotify(`Session logged: ${points} points earned`)
-    setSessionDraft((current) => ({ ...current, note: '' }))
+    setSessionDraft((current) => ({ ...current, points: '0', note: '' }))
+  }
+  const removeSession = async (session: SessionLog) => {
+    if (!window.confirm(`Remove this ${session.outcome} session and subtract ${session.points} points?`)) return
+    try {
+      const result = await apiRequest<{ pointsRemoved: number; balanceAfter: number }>(
+        `/api/sessions/${encodeURIComponent(session.id)}`,
+        { method: 'DELETE' },
+      )
+      setSessions((current) => current.filter((item) => item.id !== session.id))
+      onAccountRefresh()
+      setDataMessage(`Session removed; ${result.pointsRemoved} points subtracted.`)
+    } catch (error) {
+      setDataMessage(error instanceof Error ? error.message : 'Could not remove the session.')
+    }
   }
   const saveProfile = (event: FormEvent) => {
     event.preventDefault()
@@ -429,6 +527,22 @@ export default function CollectionTools({
     })).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save the rule profile.'))
     setProfileDraft({ name: '', win: '0', loss: '0', minutes: '40' })
   }
+  const applyDerivedRewards = () => {
+    if (!sessions.length) {
+      setDataMessage('Log at least one session before deriving rewards.')
+      return
+    }
+    void apiRequest('/api/account/game-rewards', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pointsPerWin: derivedRewards.win,
+        pointsPerLoss: derivedRewards.loss,
+        averageMatchMinutes: Math.max(0.1, derivedRewards.minutes),
+      }),
+    }).then(() => setDataMessage('Derived game rewards applied.'))
+      .catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not apply derived rewards.'))
+  }
   const exportHistory = () => {
     const rows = ['Date,Action,Points,Balance,Description', ...filteredTransactions.map((item) =>
       [item.createdAt, item.actionType, item.pointsDelta, item.balanceAfter, item.description].map(csvCell).join(','))]
@@ -438,7 +552,9 @@ export default function CollectionTools({
     const snapshot = {
       id: crypto.randomUUID(),
       createdAt: new Date().toISOString(),
+      level: account?.level ?? 0,
       points: account?.points ?? 0,
+      nextUpgradeCost: account?.nextUpgradeCost ?? null,
       completed,
       total: souvenirs.length,
     }
@@ -449,12 +565,26 @@ export default function CollectionTools({
       body: JSON.stringify({
         id: snapshot.id,
         capturedAt: snapshot.createdAt,
-        level: account?.level ?? 0,
+        level: snapshot.level,
         points: snapshot.points,
-        nextUpgradeCost: account?.nextUpgradeCost ?? null,
+        nextUpgradeCost: snapshot.nextUpgradeCost,
         metadata: { completed: snapshot.completed, total: snapshot.total },
       }),
     }).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save the snapshot.'))
+  }
+  const restoreSnapshot = (snapshot: Snapshot) => {
+    void apiRequest('/api/account', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        level: snapshot.level,
+        points: snapshot.points,
+        nextUpgradeCost: snapshot.nextUpgradeCost,
+      }),
+    }).then(() => {
+      setDataMessage(`Restored point balance from ${formatDate(snapshot.createdAt)}.`)
+      onAccountRefresh()
+    }).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not restore snapshot.'))
   }
   const createAccountProfile = async (event: FormEvent) => {
     event.preventDefault()
@@ -505,6 +635,23 @@ export default function CollectionTools({
       if (preferences.notifications && 'Notification' in window) void Notification.requestPermission()
     }).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save preferences.'))
   }
+  const runMaintenance = async (path: string, message: string) => {
+    try {
+      await apiRequest(path, { method: 'POST' })
+      setDataMessage(message)
+    } catch (error) {
+      setDataMessage(error instanceof Error ? error.message : 'Maintenance failed.')
+    }
+  }
+  const downloadShareSnapshot = async () => {
+    try {
+      const snapshot = await apiRequest<unknown>('/api/share')
+      downloadText('souvenir-ledger-share.json', JSON.stringify(snapshot, null, 2))
+      setDataMessage('Share snapshot downloaded.')
+    } catch (error) {
+      setDataMessage(error instanceof Error ? error.message : 'Could not create the share snapshot.')
+    }
+  }
   const handlePreview = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     event.target.value = ''
@@ -549,6 +696,14 @@ export default function CollectionTools({
       setCatalogDiff(result.counts)
     } catch (error) {
       setDataMessage(error instanceof Error ? error.message : 'Catalog diff failed.')
+    }
+  }
+  const applyCatalogUpdate = async () => {
+    try {
+      const result = await apiRequest<{ souvenirCount: number; heroCount: number }>('/api/catalog/apply', { method: 'POST' })
+      setDataMessage(`Catalog updated: ${result.souvenirCount} souvenirs and ${result.heroCount} heroes.`)
+    } catch (error) {
+      setDataMessage(error instanceof Error ? error.message : 'Catalog update failed.')
     }
   }
   const validateData = async () => {
@@ -640,13 +795,15 @@ export default function CollectionTools({
             <h3>Goals</h3>
             {goals.length === 0 ? <p>No goals yet.</p> : goals.map((goal) => (
               <div className="goal-row" key={goal.id}>
-                <span>{goal.label}</span><strong>{Math.min(completed, goal.target)}/{goal.target}</strong>
+                <span>{goal.label}{goal.category ? ` · ${goal.category}` : ''}</span>
+                <strong>{Math.min(goalProgress(goal), goal.target)}/{goal.target}</strong>
                 {goal.deadline && <small>{goal.deadline}</small>}
               </div>
             ))}
             <form className="inline-form" onSubmit={saveGoal}>
               <input aria-label="Goal name" value={goalDraft.label} onChange={(event) => setGoalDraft({ ...goalDraft, label: event.target.value })} placeholder="Goal name" />
               <input aria-label="Target count" type="number" min="1" value={goalDraft.target} onChange={(event) => setGoalDraft({ ...goalDraft, target: event.target.value })} placeholder="Target" />
+              <input aria-label="Category" value={goalDraft.category} onChange={(event) => setGoalDraft({ ...goalDraft, category: event.target.value })} placeholder="Category (optional)" />
               <input aria-label="Deadline" type="date" value={goalDraft.deadline} onChange={(event) => setGoalDraft({ ...goalDraft, deadline: event.target.value })} />
               <button className="button button-muted" type="submit">Add goal</button>
             </form>
@@ -683,6 +840,11 @@ export default function CollectionTools({
             <label>Tag<select value={filters.tag} onChange={(event) => setFilters({ ...filters, tag: event.target.value })}><option value="">Any tag</option>{tags.map((tag) => <option key={tag}>{tag}</option>)}</select></label>
             <label>Wishlist<select value={filters.wishlist} onChange={(event) => setFilters({ ...filters, wishlist: event.target.value as AdvancedFilters['wishlist'] })}><option value="all">Any</option><option value="yes">Wishlisted</option><option value="no">Not wishlisted</option></select></label>
             <label>Priority<select value={filters.priority} onChange={(event) => setFilters({ ...filters, priority: event.target.value as AdvancedFilters['priority'] })}><option value="all">Any</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="none">None</option></select></label>
+            <label>Collected from<input type="date" value={filters.collectedFrom} onChange={(event) => setFilters({ ...filters, collectedFrom: event.target.value })} /></label>
+            <label>Collected to<input type="date" value={filters.collectedTo} onChange={(event) => setFilters({ ...filters, collectedTo: event.target.value })} /></label>
+            <label>Chapter<input type="number" min="0" value={filters.chapter} onChange={(event) => setFilters({ ...filters, chapter: event.target.value })} /></label>
+            <label>Cooldown<select value={filters.cooldown} onChange={(event) => setFilters({ ...filters, cooldown: event.target.value as AdvancedFilters['cooldown'] })}><option value="all">Any</option><option value="none">No cooldown</option><option value="short">60s or less</option><option value="long">Over 60s</option></select></label>
+            <label>Collection age<select value={filters.collectionAge} onChange={(event) => setFilters({ ...filters, collectionAge: event.target.value as AdvancedFilters['collectionAge'] })}><option value="all">Any</option><option value="recent">Collected this week</option><option value="never">Never collected</option></select></label>
             <label>Sort<select value={filters.sort} onChange={(event) => setFilters({ ...filters, sort: event.target.value as SortMode })}><option value="name">Name</option><option value="category">Category</option><option value="completion">Completion</option><option value="priority">Priority</option></select></label>
           </div>
           <div className="workspace-actions">
@@ -725,6 +887,24 @@ export default function CollectionTools({
           <article className="workspace-card">
             <h3>Hero groups and notes</h3>
             <label>Group filter<select value={selectedGroup} onChange={(event) => setSelectedGroup(event.target.value)}><option value="">All groups</option>{groups.map((group) => <option key={group}>{group}</option>)}</select></label>
+            {heroes.filter((hero) => !selectedGroup || heroMetadata[hero.id]?.group === selectedGroup).map((hero) => {
+              const meta = heroMetadata[hero.id] ?? { heroId: hero.id, group: '', notes: '' }
+              return (
+                <div className="item-meta-row" key={hero.id}>
+                  <strong>{hero.name}</strong>
+                  <input
+                    value={meta.group}
+                    placeholder="Hero group"
+                    onChange={(event) => updateHeroMeta(hero.id, { group: event.target.value })}
+                  />
+                  <textarea
+                    value={meta.notes}
+                    placeholder="Hero notes"
+                    onChange={(event) => updateHeroMeta(hero.id, { notes: event.target.value })}
+                  />
+                </div>
+              )
+            })}
             {souvenirs.filter((item) => !selectedGroup || metaFor(item.id).group === selectedGroup).slice(0, 12).map((item) => {
               const meta = metaFor(item.id)
               return <div className="item-meta-row" key={item.id}><strong>{item.name}</strong><input value={meta.group} placeholder="Group" onChange={(event) => updateMeta(item.id, { group: event.target.value })} /><textarea value={meta.notes} placeholder="Notes" onChange={(event) => updateMeta(item.id, { notes: event.target.value })} /></div>
@@ -755,16 +935,40 @@ export default function CollectionTools({
           <article className="workspace-card">
             <h3>Log a game session</h3>
             <form className="stack-form" onSubmit={logSession}>
-              <label>Outcome<select value={sessionDraft.outcome} onChange={(event) => setSessionDraft({ ...sessionDraft, outcome: event.target.value as 'win' | 'loss' })}><option value="win">Win</option><option value="loss">Loss</option></select></label>
+              <label>Outcome<select value={sessionDraft.outcome} onChange={(event) => {
+                const outcome = event.target.value as 'win' | 'loss'
+                setSessionDraft({
+                  ...sessionDraft,
+                  outcome,
+                  points: String(outcome === 'win' ? account?.pointsPerWin ?? 0 : account?.pointsPerLoss ?? 0),
+                })
+              }}><option value="win">Win</option><option value="loss">Loss</option></select></label>
               <label>Minutes<input type="number" min="1" value={sessionDraft.minutes} onChange={(event) => setSessionDraft({ ...sessionDraft, minutes: event.target.value })} /></label>
+              <label>Points earned<input type="number" min="0" step="1" value={sessionDraft.points} onChange={(event) => setSessionDraft({ ...sessionDraft, points: event.target.value })} /></label>
               <label>Notes<textarea value={sessionDraft.note} onChange={(event) => setSessionDraft({ ...sessionDraft, note: event.target.value })} /></label>
-              <strong>Automatic reward: {sessionDraft.outcome === 'win' ? account?.pointsPerWin ?? 0 : account?.pointsPerLoss ?? 0} points</strong>
+              <strong>Default reward: {sessionDraft.outcome === 'win' ? account?.pointsPerWin ?? 0 : account?.pointsPerLoss ?? 0} points</strong>
               <button className="button button-gold" type="submit">Log session</button>
             </form>
           </article>
           <article className="workspace-card">
             <h3>Session history</h3>
-            {sessions.map((session) => <div className="history-row" key={session.id}><strong>{session.outcome}</strong><span>{session.minutes}m · +{session.points} pts</span><small>{formatDate(session.createdAt)} · {session.note}</small></div>)}
+            {sessions.map((session) => (
+              <div className="history-row" key={session.id}>
+                <strong>{session.outcome}</strong>
+                <span>{session.minutes}m · +{session.points} pts</span>
+                <small>{formatDate(session.createdAt)} · {session.note}</small>
+                <button type="button" className="button button-muted" onClick={() => void removeSession(session)}>
+                  Remove session
+                </button>
+              </div>
+            ))}
+            <div className="derived-rewards">
+              <strong>Derived averages</strong>
+              <span>{derivedRewards.win} points/win · {derivedRewards.loss} points/loss · {derivedRewards.minutes} minutes/game</span>
+              <button type="button" className="button button-muted" onClick={applyDerivedRewards}>
+                Apply derived rewards
+              </button>
+            </div>
           </article>
         </div>
       )}
@@ -774,18 +978,53 @@ export default function CollectionTools({
           <article className="workspace-card">
             <h3>History filters and export</h3>
             <div className="inline-form">
-              <select aria-label="Transaction type" value={historyFilter} onChange={(event) => setHistoryFilter(event.target.value)}><option value="all">All actions</option><option value="points_added">Points added</option><option value="manual_adjustment">Adjustments</option><option value="upgrade">Upgrades</option><option value="hero_unlock">Hero unlocks</option><option value="reversal">Reversals</option></select>
+              <select aria-label="Transaction type" value={historyFilter} onChange={(event) => setHistoryFilter(event.target.value)}><option value="all">All actions</option><option value="points_added">Points added</option><option value="manual_adjustment">Adjustments</option><option value="upgrade">Upgrades</option><option value="hero_unlock">Hero unlocks</option><option value="session_removed">Session removals</option><option value="reversal">Reversals</option></select>
               <select aria-label="Transaction direction" value={historyDirection} onChange={(event) => setHistoryDirection(event.target.value)}><option value="all">All directions</option><option value="gain">Gains</option><option value="spend">Spends</option></select>
               <input aria-label="Search history" value={historySearch} onChange={(event) => setHistorySearch(event.target.value)} placeholder="Search history" />
               <button type="button" className="button button-muted" onClick={exportHistory}>Export CSV</button>
             </div>
             <p>{filteredTransactions.length} filtered entries</p>
+            <div className="workspace-table-wrap">
+              <table className="workspace-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Action</th>
+                    <th>Points</th>
+                    <th>Balance</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredTransactions.map((transaction) => (
+                    <tr key={transaction.id}>
+                      <td>{formatDate(transaction.createdAt)}</td>
+                      <th>{transaction.description}</th>
+                      <td>{transaction.pointsDelta >= 0 ? '+' : '−'}{Math.abs(transaction.pointsDelta)}</td>
+                      <td>{transaction.balanceAfter}</td>
+                      <td>{transaction.reversed ? 'Reversed' : 'Active'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </article>
           <article className="workspace-card">
             <h3>Point projections</h3>
-            <p>{projection} wins to afford the next upgrade at the current reward.</p>
+            <p>
+              {projection.wins} wins or {projection.losses} losses; about {Math.round(projection.minutes)} minutes at the current win reward.
+            </p>
             <button type="button" className="button button-muted" onClick={createSnapshot}>Create snapshot</button>
-            {snapshots.slice(-5).reverse().map((snapshot) => <div className="history-row" key={snapshot.id}><strong>{snapshot.points} points</strong><span>{snapshot.completed}/{snapshot.total} collected</span><small>{formatDate(snapshot.createdAt)}</small></div>)}
+            {snapshots.slice(-5).reverse().map((snapshot) => (
+              <div className="history-row" key={snapshot.id}>
+                <strong>{snapshot.points} points</strong>
+                <span>{snapshot.completed}/{snapshot.total} collected</span>
+                <small>{formatDate(snapshot.createdAt)}</small>
+                <button type="button" className="button button-muted" onClick={() => restoreSnapshot(snapshot)}>
+                  Restore balance
+                </button>
+              </div>
+            ))}
           </article>
           <article className="workspace-card">
             <h3>Point-rule profiles</h3>
@@ -866,12 +1105,16 @@ export default function CollectionTools({
               Compare bundled catalog
             </button>
             {catalogDiff && <p>{catalogDiff.added} added · {catalogDiff.removed} removed · {catalogDiff.changed} changed</p>}
+            <button type="button" className="button button-gold" onClick={() => void applyCatalogUpdate()}>
+              Apply bundled update
+            </button>
           </article>
           <article className="workspace-card">
             <h3>Backup and restore</h3>
             <button type="button" className="button button-muted" onClick={backup}>Download backup</button>
             <label className="file-button">Restore backup<input type="file" accept=".json" onChange={restore} /></label>
             <button type="button" className="button button-muted" onClick={() => downloadText('souvenir-ledger-export.json', JSON.stringify(souvenirs, null, 2))}>Export catalog JSON</button>
+            <button type="button" className="button button-muted" onClick={() => void downloadShareSnapshot()}>Download share snapshot</button>
           </article>
           <article className="workspace-card">
             <h3>Import preview</h3>
@@ -889,6 +1132,22 @@ export default function CollectionTools({
                 <button type="button" className="button button-gold" onClick={() => void applyPreview()}>Apply import</button>
               </div>
             )}
+          </article>
+          <article className="workspace-card">
+            <h3>Database maintenance</h3>
+            <button type="button" className="button button-muted" onClick={() => void runMaintenance('/api/database/compact', 'Database compacted.')}>
+              Compact database
+            </button>
+            <button type="button" className="button button-muted" onClick={() => {
+              if (window.confirm('Reset all souvenir completion data?')) void runMaintenance('/api/database/reset-collection', 'Collection progress reset.')
+            }}>
+              Reset collection
+            </button>
+            <button type="button" className="button button-muted" onClick={() => {
+              if (window.confirm('Reset level, points, and point history?')) void runMaintenance('/api/database/reset-account', 'Account reset.')
+            }}>
+              Reset account
+            </button>
           </article>
           {dataMessage && <p className="data-message" role="status">{dataMessage}</p>}
         </div>
