@@ -105,6 +105,55 @@ export function createDatabase(filename) {
   }
   const features = createFeatureDatabase(db)
 
+  const backfillCompletionHistory = db.transaction(() => {
+    const completedItems = db.prepare(`
+      SELECT id, name, category, collected_at AS collectedAt, updated_at AS updatedAt
+      FROM souvenirs
+      WHERE completed = 1
+      ORDER BY id
+    `).all()
+    const completionTimes = completedItems
+      .map((item) => item.collectedAt)
+      .filter((value) => typeof value === 'string' && !Number.isNaN(Date.parse(value)))
+    const earliestCompletionTime = completionTimes.reduce((earliest, value) =>
+      earliest === null || Date.parse(value) < Date.parse(earliest) ? value : earliest, null)
+    const activeProfileId = db.prepare(
+      'SELECT active_profile_id AS activeProfileId FROM app_state WHERE id = 1',
+    ).get()?.activeProfileId
+    const updateCollectedAt = db.prepare(
+      'UPDATE souvenirs SET collected_at = ? WHERE id = ? AND collected_at IS NULL',
+    )
+    const hasCollectedHistory = db.prepare(`
+      SELECT 1 FROM activity_history
+      WHERE entity_type = 'souvenir_completion' AND entity_id = ? AND action = 'marked_collected'
+      LIMIT 1
+    `)
+    const insertHistory = db.prepare(`
+      INSERT INTO activity_history (profile_id, action, entity_type, entity_id, details, created_at)
+      VALUES (?, 'marked_collected', 'souvenir_completion', ?, ?, ?)
+    `)
+
+    for (const item of completedItems) {
+      let collectedAt = item.collectedAt
+      if (!collectedAt) {
+        collectedAt = earliestCompletionTime &&
+          Date.parse(earliestCompletionTime) < Date.parse(item.updatedAt)
+          ? earliestCompletionTime
+          : item.updatedAt
+        updateCollectedAt.run(collectedAt, item.id)
+      }
+      if (activeProfileId && !hasCollectedHistory.get(item.id)) {
+        insertHistory.run(activeProfileId, item.id, JSON.stringify({
+          name: item.name,
+          category: item.category,
+          completed: true,
+          collectedAt,
+        }), collectedAt)
+      }
+    }
+  })
+  backfillCompletionHistory()
+
   const readItem = (row) => {
     if (!row) return null
     const sourceData = JSON.parse(row.source_data || '{}')
@@ -580,6 +629,8 @@ export function createDatabase(filename) {
     listPointTransactions,
     reversePointTransaction,
     setCompletion(id, completed) {
+      const previous = readItem(selectOne.get(id))
+      if (!previous) return null
       const result = db
         .prepare(`
           UPDATE souvenirs
@@ -594,6 +645,27 @@ export function createDatabase(filename) {
         `)
         .run(Number(completed), Number(completed), id)
       const item = result.changes ? readItem(selectOne.get(id)) : null
+      if (item && previous.completed !== completed) {
+        const activeProfile = db.prepare(
+          'SELECT active_profile_id AS activeProfileId FROM app_state WHERE id = 1',
+        ).get()
+        if (activeProfile?.activeProfileId) {
+          db.prepare(`
+            INSERT INTO activity_history (profile_id, action, entity_type, entity_id, details)
+            VALUES (?, ?, 'souvenir_completion', ?, ?)
+          `).run(
+            activeProfile.activeProfileId,
+            completed ? 'marked_collected' : 'marked_incomplete',
+            item.id,
+            JSON.stringify({
+              name: item.name,
+              category: item.category,
+              completed,
+              collectedAt: item.collectedAt,
+            }),
+          )
+        }
+      }
       return item ? attachHeroes([item])[0] : null
     },
     upsert(items) {

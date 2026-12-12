@@ -8,6 +8,7 @@ import type {
   Account,
   AvailabilityFilter,
   Hero,
+  ActivityEntry,
   PointTransaction,
   Souvenir,
   StatusFilter,
@@ -58,6 +59,7 @@ type ItemMetadata = {
   notes: string
   group: string
 }
+type CompletionHistorySortKey = 'date' | 'souvenir' | 'category' | 'status'
 
 const INITIAL_ACCOUNT_LEVEL = 34
 const INITIAL_UPGRADE_COST = 88
@@ -206,20 +208,23 @@ async function fetchCatalogData(): Promise<{
   heroes: Hero[]
   account: Account
   transactions: PointTransaction[]
+  activity: ActivityEntry[]
 }> {
-  const [souvenirsResponse, heroesResponse, accountResponse, transactionsResponse] = await Promise.all([
+  const [souvenirsResponse, heroesResponse, accountResponse, transactionsResponse, activityResponse] = await Promise.all([
     fetch('/api/souvenirs'),
     fetch('/api/heroes'),
     fetch('/api/account'),
     fetch('/api/account/transactions'),
+    fetch('/api/activity'),
   ])
-  const [souvenirs, heroes, account, transactions] = await Promise.all([
+  const [souvenirs, heroes, account, transactions, activity] = await Promise.all([
     responseJson<Souvenir[]>(souvenirsResponse),
     responseJson<Hero[]>(heroesResponse),
     responseJson<Account>(accountResponse),
     responseJson<PointTransaction[]>(transactionsResponse),
+    responseJson<ActivityEntry[]>(activityResponse),
   ])
-  return { souvenirs, heroes, account, transactions }
+  return { souvenirs, heroes, account, transactions, activity }
 }
 
 function App() {
@@ -227,6 +232,11 @@ function App() {
   const [heroes, setHeroes] = useState<Hero[]>([])
   const [account, setAccount] = useState<Account | null>(null)
   const [pointTransactions, setPointTransactions] = useState<PointTransaction[]>([])
+  const [activity, setActivity] = useState<ActivityEntry[]>([])
+  const [completionHistorySort, setCompletionHistorySort] = useState<{
+    key: CompletionHistorySortKey
+    direction: 'asc' | 'desc'
+  }>({ key: 'date', direction: 'desc' })
   const [pending, setPending] = useState<Record<string, boolean>>({})
   const [pendingHeroUnlocks, setPendingHeroUnlocks] = useState<Record<string, boolean>>({})
   const [query, setQuery] = useState('')
@@ -271,6 +281,7 @@ function App() {
       setHeroes(catalog.heroes)
       setAccount(catalog.account)
       setPointTransactions(catalog.transactions)
+      setActivity(catalog.activity)
       setGameRewardDraft({
         pointsPerWin: String(catalog.account.pointsPerWin),
         pointsPerLoss: String(catalog.account.pointsPerLoss),
@@ -291,6 +302,11 @@ function App() {
     setPointTransactions(await responseJson<PointTransaction[]>(response))
   }
 
+  const refreshActivity = async () => {
+    const response = await fetch('/api/activity')
+    setActivity(await responseJson<ActivityEntry[]>(response))
+  }
+
   useEffect(() => {
     let active = true
     fetchCatalogData()
@@ -300,6 +316,7 @@ function App() {
           setHeroes(catalog.heroes)
           setAccount(catalog.account)
           setPointTransactions(catalog.transactions)
+          setActivity(catalog.activity)
           setGameRewardDraft({
             pointsPerWin: String(catalog.account.pointsPerWin),
             pointsPerLoss: String(catalog.account.pointsPerLoss),
@@ -324,6 +341,39 @@ function App() {
   }, [])
 
   const completedCount = souvenirs.filter((item) => item.completed).length
+  const completionHistory = useMemo(
+    () => activity.filter((entry) => entry.entityType === 'souvenir_completion'),
+    [activity],
+  )
+  const sortedCompletionHistory = useMemo(() => {
+    const valueFor = (entry: ActivityEntry, key: CompletionHistorySortKey) => {
+      if (key === 'date') return Date.parse(entry.createdAt)
+      if (key === 'souvenir') {
+        return typeof entry.details.name === 'string' ? entry.details.name : entry.entityId
+      }
+      if (key === 'category') {
+        return typeof entry.details.category === 'string' ? entry.details.category : 'Souvenir'
+      }
+      return entry.action === 'marked_collected' ? 'Collected' : 'Incomplete'
+    }
+    return [...completionHistory].sort((left, right) => {
+      const leftValue = valueFor(left, completionHistorySort.key)
+      const rightValue = valueFor(right, completionHistorySort.key)
+      const comparison = typeof leftValue === 'number' && typeof rightValue === 'number'
+        ? leftValue - rightValue
+        : String(leftValue).localeCompare(String(rightValue))
+      return (completionHistorySort.direction === 'asc' ? comparison : -comparison)
+        || right.id - left.id
+    })
+  }, [completionHistory, completionHistorySort])
+  const toggleCompletionHistorySort = (key: CompletionHistorySortKey) => {
+    setCompletionHistorySort((current) => ({
+      key,
+      direction: current.key === key
+        ? current.direction === 'asc' ? 'desc' : 'asc'
+        : key === 'date' ? 'desc' : 'asc',
+    }))
+  }
   const unlockedHeroCount = heroes.filter(
     (hero) => pendingHeroUnlocks[hero.id] ?? hero.unlocked,
   ).length
@@ -445,6 +495,7 @@ function App() {
         return next
       })
       setSelectedIds(new Set())
+      void refreshActivity()
       setFeedback({ error: false, message: `Updated ${responses.length} souvenirs.` })
     } catch (error) {
       setFeedback({
@@ -539,6 +590,7 @@ function App() {
         delete next[item.id]
         return next
       })
+      void refreshActivity()
       setFeedback({ error: false, message: `Saved ${saved.name}.` })
     } catch (error) {
       setFeedback({
@@ -1146,14 +1198,101 @@ function App() {
         </p>
       </section>
 
-      <section className="point-history" aria-labelledby="point-history-title">
-        <div className="point-history-heading">
+      <details className="point-history completion-history history-disclosure" aria-labelledby="completion-history-title">
+        <summary className="point-history-heading">
+          <div>
+            <p className="eyebrow">COLLECTION LEDGER</p>
+            <h2 id="completion-history-title">Souvenir completion history</h2>
+          </div>
+          <span className="completion-history-summary-meta">
+            {completionHistory.length} {completionHistory.length === 1 ? 'entry' : 'entries'}
+            <span className="completion-history-chevron" aria-hidden="true">⌄</span>
+          </span>
+        </summary>
+        {completionHistory.length === 0 ? (
+          <p className="point-history-empty">Completion changes will appear here when you mark souvenirs collected or incomplete.</p>
+        ) : (
+          <div className="point-history-table-wrap">
+            <table className="point-history-table completion-history-table">
+              <thead>
+                <tr>
+                  {([
+                    ['date', 'Date'],
+                    ['souvenir', 'Souvenir'],
+                    ['category', 'Category'],
+                    ['status', 'Status'],
+                  ] as const).map(([key, label]) => (
+                    <th
+                      key={key}
+                      scope="col"
+                      aria-sort={completionHistorySort.key === key
+                        ? completionHistorySort.direction === 'asc' ? 'ascending' : 'descending'
+                        : 'none'}
+                    >
+                      <button
+                        className="history-sort-button"
+                        type="button"
+                        onClick={() => toggleCompletionHistorySort(key)}
+                      >
+                        {label}
+                        <span aria-hidden="true">
+                          {completionHistorySort.key === key
+                            ? completionHistorySort.direction === 'asc' ? '↑' : '↓'
+                            : '↕'}
+                        </span>
+                      </button>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {sortedCompletionHistory.map((entry) => {
+                  const name = typeof entry.details.name === 'string'
+                    ? entry.details.name
+                    : entry.entityId
+                  const category = typeof entry.details.category === 'string'
+                    ? entry.details.category
+                    : 'Souvenir'
+                  const souvenir = souvenirs.find((item) => item.id === entry.entityId)
+                  const souvenirTooltip = [
+                    souvenir?.description || 'No description available.',
+                    souvenir?.summary ? `Summary: ${souvenir.summary}` : '',
+                    `Heroes: ${souvenir?.heroes.map((hero) => hero.name).join(', ') || 'Unassigned'}`,
+                    `Tags: ${souvenir?.tags.join(', ') || 'None'}`,
+                  ].filter(Boolean).join('\n')
+                  const completed = entry.action === 'marked_collected'
+                  return (
+                    <tr key={entry.id}>
+                      <td>{formatTransactionDate(entry.createdAt)}</td>
+                      <th scope="row">
+                        <span className="history-souvenir-name" title={souvenirTooltip}>{name}</span>
+                      </th>
+                      <td>{category}</td>
+                      <td>
+                        <span className={`transaction-status${completed ? '' : ' is-reversed'}`}>
+                          {completed ? 'Collected' : 'Incomplete'}
+                        </span>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </details>
+
+      <details className="point-history point-history-disclosure history-disclosure" aria-labelledby="point-history-title">
+        <summary className="point-history-heading">
           <div>
             <p className="eyebrow">POINT LEDGER</p>
             <h2 id="point-history-title">Point history</h2>
           </div>
-          <span>{pointTransactions.length} {pointTransactions.length === 1 ? 'entry' : 'entries'}</span>
-        </div>
+          <span className="completion-history-summary-meta">
+            {pointTransactions.length} {pointTransactions.length === 1 ? 'entry' : 'entries'}
+            <span className="completion-history-chevron" aria-hidden="true">⌄</span>
+          </span>
+        </summary>
         {pointTransactions.length === 0 ? (
           <p className="point-history-empty">Point changes will appear here as you add points, upgrade, or unlock heroes.</p>
         ) : (
@@ -1223,7 +1362,7 @@ function App() {
         <p className="point-history-note">
           Reversing a transaction restores its points and reverses its level or hero unlock state when that state has not changed since.
         </p>
-      </section>
+      </details>
 
       <section className="progress-planner" aria-labelledby="progress-planner-title">
         <div className="progress-planner-heading">

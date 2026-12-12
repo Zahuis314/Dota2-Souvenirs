@@ -1,8 +1,58 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import test from 'node:test'
+import Database from 'better-sqlite3'
 import { createApi } from '../server/app.js'
 import { createDatabase } from '../server/db.js'
+
+test('database startup backfills missing completion times and history', (context) => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'souvenir-completion-history-'))
+  const filename = path.join(directory, 'souvenirs.sqlite')
+  let database
+  context.after(() => {
+    database?.close()
+    rmSync(directory, { recursive: true, force: true })
+  })
+
+  database = createDatabase(filename)
+  database.upsert([
+    { id: 'known-date', name: 'Known date', category: 'Test', description: '', completed: false, sourceData: {} },
+    { id: 'missing-later', name: 'Missing later', category: 'Test', description: '', completed: false, sourceData: {} },
+    { id: 'missing-earlier', name: 'Missing earlier', category: 'Test', description: '', completed: false, sourceData: {} },
+  ])
+  for (const id of ['known-date', 'missing-later', 'missing-earlier']) {
+    database.setCompletion(id, true)
+  }
+  database.close()
+
+  const legacyDatabase = new Database(filename)
+  legacyDatabase.prepare(`
+    UPDATE souvenirs SET collected_at = ?, updated_at = ? WHERE id = ?
+  `).run('2024-01-15T12:00:00Z', '2024-01-15 12:00:00', 'known-date')
+  legacyDatabase.prepare(`
+    UPDATE souvenirs SET collected_at = NULL, updated_at = ? WHERE id = ?
+  `).run('2025-02-01 12:00:00', 'missing-later')
+  legacyDatabase.prepare(`
+    UPDATE souvenirs SET collected_at = NULL, updated_at = ? WHERE id = ?
+  `).run('2023-12-01 12:00:00', 'missing-earlier')
+  legacyDatabase.prepare(`
+    DELETE FROM activity_history WHERE entity_type = 'souvenir_completion'
+  `).run()
+  legacyDatabase.close()
+
+  database = createDatabase(filename)
+
+  const collectedAtById = new Map(database.list().map((item) => [item.id, item.collectedAt]))
+  assert.equal(collectedAtById.get('missing-later'), '2024-01-15T12:00:00Z')
+  assert.equal(collectedAtById.get('missing-earlier'), '2023-12-01 12:00:00')
+  const history = database.listHistory().filter((entry) => entry.entityType === 'souvenir_completion')
+  assert.equal(history.length, 3)
+  assert.equal(history.find((entry) => entry.entityId === 'missing-later')?.createdAt, '2024-01-15T12:00:00Z')
+  assert.equal(history.find((entry) => entry.entityId === 'missing-earlier')?.createdAt, '2023-12-01 12:00:00')
+})
 
 test('import, completion save, export, and updates persist in SQLite', async (context) => {
   const database = createDatabase(':memory:')
@@ -32,6 +82,12 @@ test('import, completion save, export, and updates persist in SQLite', async (co
   assert.equal(saveResponse.status, 200)
   const savedItem = await saveResponse.json()
   assert.equal(savedItem.completed, true)
+  const completionHistory = await fetch(`${baseUrl}/api/activity`).then((response) => response.json())
+  assert.ok(completionHistory.some((entry) =>
+    entry.entityType === 'souvenir_completion'
+    && entry.entityId === 'moon-token'
+    && entry.action === 'marked_collected',
+  ))
   assert.match(savedItem.collectedAt, /^\d{4}-\d{2}-\d{2}T/)
 
   const repeatedSaveResponse = await fetch(`${baseUrl}/api/souvenirs/moon-token/completion`, {

@@ -33,6 +33,15 @@ export type PointTransaction = {
   reversalOfId: number | null
 }
 
+export type ActivityEntry = {
+  id: number
+  action: string
+  entityType: string
+  entityId: string
+  details: Record<string, unknown>
+  createdAt: string
+}
+
 export type HeroAssignment = {
   id: string
   name: string
