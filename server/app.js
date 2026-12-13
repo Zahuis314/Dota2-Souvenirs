@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { parseImport, serializeCsv } from './catalog.js'
 import { loadDataDirectory } from './data-loader.js'
 
-export function createApi(database) {
+export function createApi({ auth }) {
   const app = express()
   const json = express.json({ limit: '20mb' })
 
@@ -53,7 +53,7 @@ export function createApi(database) {
     return ['table,data', ...rows.map((row) => row.map(escape).join(','))].join('\r\n')
   }
 
-  const catalogDiff = () => {
+  const catalogDiff = (database) => {
     const currentFile = fileURLToPath(import.meta.url)
     const sourceFile = path.resolve(path.dirname(currentFile), '..', 'data', 'v2', 'souvenirs.json')
     const source = JSON.parse(readFileSync(sourceFile, 'utf8'))
@@ -100,12 +100,16 @@ export function createApi(database) {
     }
   }
 
-  app.get('/api/account', (_request, response) => {
-    response.json(database.getAccount())
+  app.use('/api/auth', auth.router)
+  app.use('/api', auth.requireUser)
+  app.get('/api/me', (request, response) => response.json({ user: request.user }))
+
+  app.get('/api/account', (request, response) => {
+    response.json(request.db.getAccount())
   })
 
-  app.get('/api/account/transactions', (_request, response) => {
-    response.json(database.listPointTransactions())
+  app.get('/api/account/transactions', (request, response) => {
+    response.json(request.db.listPointTransactions())
   })
 
   app.post('/api/account/transactions/:id/reverse', (request, response) => {
@@ -113,7 +117,7 @@ export function createApi(database) {
     if (!Number.isSafeInteger(id) || id <= 0) {
       return response.status(400).json({ error: 'Transaction id must be a positive integer.' })
     }
-    const result = database.reversePointTransaction(id)
+    const result = request.db.reversePointTransaction(id)
     if (result.status === 'not_found') {
       return response.status(404).json({ error: 'Point transaction not found.' })
     }
@@ -139,7 +143,7 @@ export function createApi(database) {
 
   app.put('/api/account', express.json({ limit: '10kb' }), (request, response) => {
     const { level, points, nextUpgradeCost } = request.body ?? {}
-    const maxLevel = database.getAccount().maxLevel
+    const maxLevel = request.db.getAccount().maxLevel
     if (!Number.isSafeInteger(level) || level < 0 || level > maxLevel) {
       return response.status(400).json({ error: `level must be an integer between 0 and ${maxLevel}.` })
     }
@@ -155,7 +159,7 @@ export function createApi(database) {
           : 'nextUpgradeCost must be a non-negative integer no greater than 1000000000.',
       })
     }
-    return response.json(database.setAccount({ level, points, nextUpgradeCost }))
+    return response.json(request.db.setAccount({ level, points, nextUpgradeCost }))
   })
 
   app.post('/api/account/points', express.json({ limit: '10kb' }), (request, response) => {
@@ -163,13 +167,13 @@ export function createApi(database) {
     if (!Number.isSafeInteger(amount) || amount <= 0 || amount > 1000000) {
       return response.status(400).json({ error: 'amount must be a positive integer no greater than 1000000.' })
     }
-    const account = database.addPoints(amount)
+    const account = request.db.addPoints(amount)
     if (!account) return response.status(409).json({ error: 'The account point balance is too large to update.' })
     return response.json(account)
   })
 
-  app.post('/api/account/upgrade', express.json({ limit: '10kb' }), (_request, response) => {
-    const result = database.upgradeAccount()
+  app.post('/api/account/upgrade', express.json({ limit: '10kb' }), (request, response) => {
+    const result = request.db.upgradeAccount()
     if (result.status === 'max_level') {
       return response.status(409).json({ error: 'The account is already at maximum level.' })
     }
@@ -201,15 +205,15 @@ export function createApi(database) {
         error: 'Game rewards must be integers from 0 to 1000000, and averageMatchMinutes must be greater than 0 and at most 300.',
       })
     }
-    return response.json(database.setGameRewards({ pointsPerWin, pointsPerLoss, averageMatchMinutes }))
+    return response.json(request.db.setGameRewards({ pointsPerWin, pointsPerLoss, averageMatchMinutes }))
   })
 
-  app.get('/api/souvenirs', (_request, response) => {
-    response.json(database.list())
+  app.get('/api/souvenirs', (request, response) => {
+    response.json(request.db.list())
   })
 
-  app.get('/api/heroes', (_request, response) => {
-    response.json(database.listHeroes())
+  app.get('/api/heroes', (request, response) => {
+    response.json(request.db.listHeroes())
   })
 
   app.put('/api/heroes/unlocked', express.json({ limit: '10kb' }), (request, response) => {
@@ -236,7 +240,7 @@ export function createApi(database) {
       updates.push({ id, unlocked: record.unlocked })
     }
 
-    const result = database.setHeroesUnlocked(updates)
+    const result = request.db.setHeroesUnlocked(updates)
     if (result.status === 'not_found') {
       return response.status(404).json({ error: 'One or more heroes were not found.' })
     }
@@ -258,7 +262,7 @@ export function createApi(database) {
     if (typeof request.body?.unlocked !== 'boolean') {
       return response.status(400).json({ error: 'unlocked must be true or false.' })
     }
-    const result = database.setHeroUnlocked(request.params.id, request.body.unlocked)
+    const result = request.db.setHeroUnlocked(request.params.id, request.body.unlocked)
     if (result.status === 'not_found') return response.status(404).json({ error: 'Hero not found.' })
     if (result.status === 'insufficient_points') {
       return response.status(409).json({
@@ -278,7 +282,7 @@ export function createApi(database) {
     if (typeof request.body?.completed !== 'boolean') {
       return response.status(400).json({ error: 'completed must be true or false.' })
     }
-    const item = database.setCompletion(request.params.id, request.body.completed)
+    const item = request.db.setCompletion(request.params.id, request.body.completed)
     if (!item) return response.status(404).json({ error: 'Souvenir not found.' })
     return response.json(item)
   })
@@ -304,19 +308,19 @@ export function createApi(database) {
       })
     }
 
-    const counts = database.upsert(parsed.items)
+    const counts = request.db.upsert(parsed.items)
     return response.json({
       ...counts,
-      total: database.list().length,
+      total: request.db.list().length,
       errors: parsed.errors,
     })
   })
 
   app.get('/api/export', (request, response) => {
-    const items = database.list()
+    const items = request.db.list()
     const format = request.query.format
     if (request.query.scope === 'full') {
-      const backup = database.backup()
+      const backup = request.db.backup()
       if (format === 'json') {
         response.attachment('souvenir-backup.json').json(backup)
         return
@@ -340,39 +344,39 @@ export function createApi(database) {
     response.status(400).json({ error: 'Choose a JSON or CSV export format.' })
   })
 
-  app.get('/api/export/full.json', (_request, response) => {
-    response.attachment('souvenir-backup.json').json(database.backup())
+  app.get('/api/export/full.json', (request, response) => {
+    response.attachment('souvenir-backup.json').json(request.db.backup())
   })
 
-  app.get('/api/export/full.csv', (_request, response) => {
-    response.type('text/csv').attachment('souvenir-backup.csv').send(fullCsv(database.backup()))
+  app.get('/api/export/full.csv', (request, response) => {
+    response.type('text/csv').attachment('souvenir-backup.csv').send(fullCsv(request.db.backup()))
   })
 
-  app.get('/api/profiles', (_request, response) => response.json(database.listProfiles()))
+  app.get('/api/profiles', (request, response) => response.json(request.db.listProfiles()))
   app.post('/api/profiles', json, (request, response) => {
     try {
-      response.status(201).json(database.createProfile(request.body))
+      response.status(201).json(request.db.createProfile(request.body))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.put('/api/profiles/:id', json, (request, response) => {
     try {
-      response.json(database.updateProfile(request.params.id, request.body))
+      response.json(request.db.updateProfile(request.params.id, request.body))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.delete('/api/profiles/:id', (request, response) => {
     try {
-      response.json(database.deleteProfile(request.params.id))
+      response.json(request.db.deleteProfile(request.params.id))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.put('/api/profiles/:id/active', (request, response) => {
     try {
-      response.json(database.setActiveProfile(request.params.id))
+      response.json(request.db.setActiveProfile(request.params.id))
     } catch (error) {
       respondDatabaseError(response, error)
     }
@@ -380,14 +384,14 @@ export function createApi(database) {
 
   app.get('/api/preferences', (request, response) => {
     try {
-      response.json(database.listPreferences(profileId(request)))
+      response.json(request.db.listPreferences(profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.put('/api/souvenirs/:id/preferences', json, (request, response) => {
     try {
-      response.json(database.setPreference(request.params.id, request.body, profileId(request)))
+      response.json(request.db.setPreference(request.params.id, request.body, profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
@@ -395,14 +399,14 @@ export function createApi(database) {
 
   app.get('/api/heroes/preferences', (request, response) => {
     try {
-      response.json(database.listHeroPreferences(profileId(request)))
+      response.json(request.db.listHeroPreferences(profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.put('/api/heroes/:id/preferences', json, (request, response) => {
     try {
-      response.json(database.setHeroPreference(request.params.id, request.body, profileId(request)))
+      response.json(request.db.setHeroPreference(request.params.id, request.body, profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
@@ -410,28 +414,28 @@ export function createApi(database) {
 
   app.get('/api/goals', (request, response) => {
     try {
-      response.json(database.listGoals(profileId(request)))
+      response.json(request.db.listGoals(profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.post('/api/goals', json, (request, response) => {
     try {
-      response.status(201).json(database.saveGoal(request.body, profileId(request)))
+      response.status(201).json(request.db.saveGoal(request.body, profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.put('/api/goals/:id', json, (request, response) => {
     try {
-      response.json(database.updateGoal(request.params.id, request.body, profileId(request)))
+      response.json(request.db.updateGoal(request.params.id, request.body, profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.delete('/api/goals/:id', (request, response) => {
     try {
-      response.json(database.deleteGoal(request.params.id, profileId(request)))
+      response.json(request.db.deleteGoal(request.params.id, profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
@@ -439,21 +443,21 @@ export function createApi(database) {
 
   app.get('/api/sessions', (request, response) => {
     try {
-      response.json(database.listSessions(profileId(request)))
+      response.json(request.db.listSessions(profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.post('/api/sessions', json, (request, response) => {
     try {
-      response.status(201).json(database.saveSession(request.body, profileId(request)))
+      response.status(201).json(request.db.saveSession(request.body, profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.delete('/api/sessions/:id', (request, response) => {
     try {
-      response.json(database.deleteSession(request.params.id, profileId(request)))
+      response.json(request.db.deleteSession(request.params.id, profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
@@ -461,14 +465,14 @@ export function createApi(database) {
 
   app.get('/api/account/snapshots', (request, response) => {
     try {
-      response.json(database.listSnapshots(profileId(request)))
+      response.json(request.db.listSnapshots(profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.post('/api/account/snapshots', json, (request, response) => {
     try {
-      response.status(201).json(database.saveSnapshot(request.body, profileId(request)))
+      response.status(201).json(request.db.saveSnapshot(request.body, profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
@@ -476,21 +480,21 @@ export function createApi(database) {
 
   app.get('/api/filter-presets', (request, response) => {
     try {
-      response.json(database.listPresets(profileId(request)))
+      response.json(request.db.listPresets(profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.post('/api/filter-presets', json, (request, response) => {
     try {
-      response.status(201).json(database.savePreset(request.body, profileId(request)))
+      response.status(201).json(request.db.savePreset(request.body, profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.delete('/api/filter-presets/:id', (request, response) => {
     try {
-      response.json(database.deletePreset(request.params.id, profileId(request)))
+      response.json(request.db.deletePreset(request.params.id, profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
@@ -498,14 +502,14 @@ export function createApi(database) {
 
   app.get('/api/ui-preferences', (request, response) => {
     try {
-      response.json(database.getPreferences(profileId(request)))
+      response.json(request.db.getPreferences(profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.put('/api/ui-preferences', json, (request, response) => {
     try {
-      response.json(database.setPreferences(request.body, profileId(request)))
+      response.json(request.db.setPreferences(request.body, profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
@@ -513,21 +517,21 @@ export function createApi(database) {
 
   app.get('/api/point-rule-profiles', (request, response) => {
     try {
-      response.json(database.listRuleProfiles(profileId(request)))
+      response.json(request.db.listRuleProfiles(profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.post('/api/point-rule-profiles', json, (request, response) => {
     try {
-      response.status(201).json(database.saveRuleProfile(request.body, profileId(request)))
+      response.status(201).json(request.db.saveRuleProfile(request.body, profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
   app.delete('/api/point-rule-profiles/:id', (request, response) => {
     try {
-      response.json(database.deleteRuleProfile(request.params.id, profileId(request)))
+      response.json(request.db.deleteRuleProfile(request.params.id, profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
@@ -535,61 +539,61 @@ export function createApi(database) {
 
   app.get('/api/activity', (request, response) => {
     try {
-      response.json(database.listHistory(profileId(request)))
+      response.json(request.db.listHistory(profileId(request)))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
 
-  app.get('/api/backup', (_request, response) => response.json(database.backup()))
+  app.get('/api/backup', (request, response) => response.json(request.db.backup()))
   app.post('/api/restore', json, (request, response) => {
     try {
-      response.json(database.restore(request.body))
+      response.json(request.db.restore(request.body))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
 
-  app.get('/api/database/integrity', (_request, response) => {
-    const result = database.integrityCheck()
+  app.get('/api/database/integrity', (request, response) => {
+    const result = request.db.integrityCheck()
     response.status(result.ok ? 200 : 500).json(result)
   })
-  app.get('/api/catalog/validation', (_request, response) => response.json(database.validateCatalog()))
-  app.get('/api/catalog/diff', (_request, response) => {
+  app.get('/api/catalog/validation', (request, response) => response.json(request.db.validateCatalog()))
+  app.get('/api/catalog/diff', (request, response) => {
     try {
-      response.json(catalogDiff())
+      response.json(catalogDiff(request.db))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
-  app.post('/api/catalog/apply', (_request, response) => {
+  app.post('/api/catalog/apply', (request, response) => {
     try {
       const currentFile = fileURLToPath(import.meta.url)
       const dataDirectory = path.resolve(path.dirname(currentFile), '..', 'data', 'v2')
-      response.json(loadDataDirectory(dataDirectory, database))
+      response.json(loadDataDirectory(dataDirectory, request.db))
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
 
-  app.post('/api/database/compact', (_request, response) => response.json(database.compactDatabase()))
-  app.post('/api/database/reset-collection', (_request, response) => {
+  app.post('/api/database/compact', (request, response) => response.json(request.db.compactDatabase()))
+  app.post('/api/database/reset-collection', (request, response) => {
     try {
-      response.json(database.resetCollectionProgress())
+      response.json(request.db.resetCollectionProgress())
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
-  app.post('/api/database/reset-account', (_request, response) => {
+  app.post('/api/database/reset-account', (request, response) => {
     try {
-      response.json(database.resetAccount())
+      response.json(request.db.resetAccount())
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
 
-  app.get('/api/share', (_request, response) => {
-    const backup = database.backup()
+  app.get('/api/share', (request, response) => {
+    const backup = request.db.backup()
     response.json({
       generatedAt: backup.createdAt,
       account: backup.account,
@@ -609,7 +613,7 @@ export function createApi(database) {
     const format = request.query.format
     try {
       const parsed = parseImport(request.body, format)
-      const existing = new Map(database.list().map((item) => [item.id, item]))
+      const existing = new Map(request.db.list().map((item) => [item.id, item]))
       const entries = parsed.items.map((item) => {
         const previous = existing.get(item.id)
         if (!previous) return { id: item.id, status: 'create', incoming: item }
@@ -644,14 +648,14 @@ export function createApi(database) {
     try {
       const format = request.body?.format
       const parsed = parseImport(request.body?.source, format)
-      const result = database.importWithResolution(parsed.items, request.body?.resolution)
+      const result = request.db.importWithResolution(parsed.items, request.body?.resolution)
       response.json({ ...result, errors: parsed.errors })
     } catch (error) {
       respondDatabaseError(response, error)
     }
   })
 
-  app.use('/api', (_request, response) => {
+  app.use('/api', (request, response) => {
     response.status(404).json({ error: 'API route not found.' })
   })
 

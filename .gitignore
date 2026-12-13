@@ -12,6 +12,7 @@ dist
 dist-ssr
 *.local
 /data/*.sqlite*
+/data/users/
 
 # Editor directories and files
 .vscode/*

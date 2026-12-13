@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import Database from 'better-sqlite3'
-import { createApi } from '../server/app.js'
+import { createSessionApi } from './session.js'
 import { createDatabase } from '../server/db.js'
 
 test('database startup backfills missing completion times and history', (context) => {
@@ -56,7 +56,8 @@ test('database startup backfills missing completion times and history', (context
 
 test('import, completion save, export, and updates persist in SQLite', async (context) => {
   const database = createDatabase(':memory:')
-  const server = createApi(database).listen(0)
+  const { app, sessionFetch } = createSessionApi(database)
+  const server = app.listen(0)
   context.after(() => {
     server.close()
     database.close()
@@ -66,7 +67,7 @@ test('import, completion save, export, and updates persist in SQLite', async (co
   assert.ok(address && typeof address === 'object')
   const baseUrl = `http://127.0.0.1:${address.port}`
 
-  const importResponse = await fetch(`${baseUrl}/api/import?format=json`, {
+  const importResponse = await sessionFetch(`${baseUrl}/api/import?format=json`, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain' },
     body: JSON.stringify([{ id: 'moon-token', name: 'Moon Token', category: 'Trinket' }]),
@@ -74,7 +75,7 @@ test('import, completion save, export, and updates persist in SQLite', async (co
   assert.equal(importResponse.status, 200)
   assert.deepEqual(await importResponse.json(), { created: 1, updated: 0, total: 1, errors: [] })
 
-  const saveResponse = await fetch(`${baseUrl}/api/souvenirs/moon-token/completion`, {
+  const saveResponse = await sessionFetch(`${baseUrl}/api/souvenirs/moon-token/completion`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ completed: true }),
@@ -82,7 +83,7 @@ test('import, completion save, export, and updates persist in SQLite', async (co
   assert.equal(saveResponse.status, 200)
   const savedItem = await saveResponse.json()
   assert.equal(savedItem.completed, true)
-  const completionHistory = await fetch(`${baseUrl}/api/activity`).then((response) => response.json())
+  const completionHistory = await sessionFetch(`${baseUrl}/api/activity`).then((response) => response.json())
   assert.ok(completionHistory.some((entry) =>
     entry.entityType === 'souvenir_completion'
     && entry.entityId === 'moon-token'
@@ -90,7 +91,7 @@ test('import, completion save, export, and updates persist in SQLite', async (co
   ))
   assert.match(savedItem.collectedAt, /^\d{4}-\d{2}-\d{2}T/)
 
-  const repeatedSaveResponse = await fetch(`${baseUrl}/api/souvenirs/moon-token/completion`, {
+  const repeatedSaveResponse = await sessionFetch(`${baseUrl}/api/souvenirs/moon-token/completion`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ completed: true }),
@@ -98,14 +99,14 @@ test('import, completion save, export, and updates persist in SQLite', async (co
   assert.equal(repeatedSaveResponse.status, 200)
   assert.equal((await repeatedSaveResponse.json()).collectedAt, savedItem.collectedAt)
 
-  const updateResponse = await fetch(`${baseUrl}/api/import?format=json`, {
+  const updateResponse = await sessionFetch(`${baseUrl}/api/import?format=json`, {
     method: 'POST',
     headers: { 'Content-Type': 'text/plain' },
     body: JSON.stringify([{ id: 'moon-token', name: 'Moon Token Updated', category: 'Keepsake' }]),
   })
   assert.deepEqual(await updateResponse.json(), { created: 0, updated: 1, total: 1, errors: [] })
 
-  const listResponse = await fetch(`${baseUrl}/api/souvenirs`)
+  const listResponse = await sessionFetch(`${baseUrl}/api/souvenirs`)
   const [listedItem] = await listResponse.json()
   assert.deepEqual(
     { ...listedItem, collectedAt: '<timestamp>' },
@@ -125,11 +126,11 @@ test('import, completion save, export, and updates persist in SQLite', async (co
   )
   assert.equal(listedItem.collectedAt, savedItem.collectedAt)
 
-  const exportResponse = await fetch(`${baseUrl}/api/export?format=csv`)
+  const exportResponse = await sessionFetch(`${baseUrl}/api/export?format=csv`)
   assert.equal(exportResponse.status, 200)
   assert.match(await exportResponse.text(), /moon-token,Moon Token Updated,Keepsake,,true/)
 
-  const uncollectResponse = await fetch(`${baseUrl}/api/souvenirs/moon-token/completion`, {
+  const uncollectResponse = await sessionFetch(`${baseUrl}/api/souvenirs/moon-token/completion`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ completed: false }),
@@ -140,7 +141,8 @@ test('import, completion save, export, and updates persist in SQLite', async (co
 
 test('completion endpoint validates input and reports missing entries', async (context) => {
   const database = createDatabase(':memory:')
-  const server = createApi(database).listen(0)
+  const { app, sessionFetch } = createSessionApi(database)
+  const server = app.listen(0)
   context.after(() => {
     server.close()
     database.close()
@@ -150,14 +152,14 @@ test('completion endpoint validates input and reports missing entries', async (c
   assert.ok(address && typeof address === 'object')
   const baseUrl = `http://127.0.0.1:${address.port}`
 
-  const invalid = await fetch(`${baseUrl}/api/souvenirs/missing/completion`, {
+  const invalid = await sessionFetch(`${baseUrl}/api/souvenirs/missing/completion`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ completed: 'yes' }),
   })
   assert.equal(invalid.status, 400)
 
-  const missing = await fetch(`${baseUrl}/api/souvenirs/missing/completion`, {
+  const missing = await sessionFetch(`${baseUrl}/api/souvenirs/missing/completion`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ completed: true }),
@@ -188,7 +190,8 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
     sourceData: { mainHeroes: ['arc_warden'], flexHeroes: [] },
   }
   database.loadCatalog([item], [hero, secondHero])
-  const server = createApi(database).listen(0)
+  const { app, sessionFetch } = createSessionApi(database)
+  const server = app.listen(0)
   context.after(() => {
     server.close()
     database.close()
@@ -198,12 +201,12 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
   assert.ok(address && typeof address === 'object')
   const baseUrl = `http://127.0.0.1:${address.port}`
 
-  const initialHeroes = await fetch(`${baseUrl}/api/heroes`).then((response) => response.json())
+  const initialHeroes = await sessionFetch(`${baseUrl}/api/heroes`).then((response) => response.json())
   assert.equal(initialHeroes[0].unlocked, false)
-  const initiallyLocked = await fetch(`${baseUrl}/api/souvenirs`).then((response) => response.json())
+  const initiallyLocked = await sessionFetch(`${baseUrl}/api/souvenirs`).then((response) => response.json())
   assert.equal(initiallyLocked[0].heroes[0].unlocked, false)
 
-  const partialBatch = await fetch(`${baseUrl}/api/heroes/unlocked`, {
+  const partialBatch = await sessionFetch(`${baseUrl}/api/heroes/unlocked`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -216,7 +219,7 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
   assert.equal(partialBatch.status, 404)
   assert.equal(database.listHeroes()[0].unlocked, false)
 
-  const batchResponse = await fetch(`${baseUrl}/api/heroes/unlocked`, {
+  const batchResponse = await sessionFetch(`${baseUrl}/api/heroes/unlocked`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -234,7 +237,7 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
     availablePoints: 1,
   })
 
-  const pointsResponse = await fetch(`${baseUrl}/api/account/points`, {
+  const pointsResponse = await sessionFetch(`${baseUrl}/api/account/points`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ amount: 199 }),
@@ -242,7 +245,7 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
   assert.equal(pointsResponse.status, 200)
   assert.equal((await pointsResponse.json()).points, 200)
 
-  const successfulBatch = await fetch(`${baseUrl}/api/heroes/unlocked`, {
+  const successfulBatch = await sessionFetch(`${baseUrl}/api/heroes/unlocked`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -259,7 +262,7 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
   assert.equal(batchResult.account.points, 0)
   assert.equal(batchResult.heroes[0].unlocked, true)
 
-  const unlockResponse = await fetch(`${baseUrl}/api/heroes/arc_warden/unlocked`, {
+  const unlockResponse = await sessionFetch(`${baseUrl}/api/heroes/arc_warden/unlocked`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ unlocked: true }),
@@ -267,13 +270,13 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
   assert.equal(unlockResponse.status, 200)
   assert.equal((await unlockResponse.json()).hero.unlocked, true)
   assert.equal(database.getAccount().points, 0)
-  const unlockedSouvenir = await fetch(`${baseUrl}/api/souvenirs`).then((response) => response.json())
+  const unlockedSouvenir = await sessionFetch(`${baseUrl}/api/souvenirs`).then((response) => response.json())
   assert.equal(unlockedSouvenir[0].heroes[0].unlocked, true)
 
   database.loadCatalog([item], [hero])
   assert.equal(database.listHeroes()[0].unlocked, true)
 
-  const lockResponse = await fetch(`${baseUrl}/api/heroes/arc_warden/unlocked`, {
+  const lockResponse = await sessionFetch(`${baseUrl}/api/heroes/arc_warden/unlocked`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ unlocked: false }),
@@ -282,13 +285,13 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
   assert.equal((await lockResponse.json()).hero.unlocked, false)
   assert.equal(database.getAccount().points, 0)
 
-  const invalidResponse = await fetch(`${baseUrl}/api/heroes/arc_warden/unlocked`, {
+  const invalidResponse = await sessionFetch(`${baseUrl}/api/heroes/arc_warden/unlocked`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ unlocked: 'true' }),
   })
   assert.equal(invalidResponse.status, 400)
-  const missingResponse = await fetch(`${baseUrl}/api/heroes/missing/unlocked`, {
+  const missingResponse = await sessionFetch(`${baseUrl}/api/heroes/missing/unlocked`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ unlocked: true }),
@@ -298,7 +301,8 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
 
 test('account points fund upgrades with rising costs and enforce the level cap', async (context) => {
   const database = createDatabase(':memory:')
-  const server = createApi(database).listen(0)
+  const { app, sessionFetch } = createSessionApi(database)
+  const server = app.listen(0)
   context.after(() => {
     server.close()
     database.close()
@@ -308,7 +312,7 @@ test('account points fund upgrades with rising costs and enforce the level cap',
   assert.ok(address && typeof address === 'object')
   const baseUrl = `http://127.0.0.1:${address.port}`
 
-  const initialAccount = await fetch(`${baseUrl}/api/account`).then((response) => response.json())
+  const initialAccount = await sessionFetch(`${baseUrl}/api/account`).then((response) => response.json())
   assert.deepEqual(initialAccount, {
     level: 34,
     points: 1,
@@ -320,21 +324,21 @@ test('account points fund upgrades with rising costs and enforce the level cap',
     averageMatchMinutes: 40,
   })
 
-  const insufficientUpgrade = await fetch(`${baseUrl}/api/account/upgrade`, {
+  const insufficientUpgrade = await sessionFetch(`${baseUrl}/api/account/upgrade`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({}),
   })
   assert.equal(insufficientUpgrade.status, 409)
 
-  const invalidPoints = await fetch(`${baseUrl}/api/account/points`, {
+  const invalidPoints = await sessionFetch(`${baseUrl}/api/account/points`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ amount: 1.5 }),
   })
   assert.equal(invalidPoints.status, 400)
 
-  const addPointsResponse = await fetch(`${baseUrl}/api/account/points`, {
+  const addPointsResponse = await sessionFetch(`${baseUrl}/api/account/points`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ amount: 87 }),
@@ -342,7 +346,7 @@ test('account points fund upgrades with rising costs and enforce the level cap',
   assert.equal(addPointsResponse.status, 200)
   assert.equal((await addPointsResponse.json()).points, 88)
 
-  const firstUpgrade = await fetch(`${baseUrl}/api/account/upgrade`, {
+  const firstUpgrade = await sessionFetch(`${baseUrl}/api/account/upgrade`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({}),
@@ -362,24 +366,24 @@ test('account points fund upgrades with rising costs and enforce the level cap',
     cost: 88,
   })
 
-  await fetch(`${baseUrl}/api/account/points`, {
+  await sessionFetch(`${baseUrl}/api/account/points`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ amount: 1000000 }),
   })
   for (let level = 35; level < 80; level += 1) {
-    const response = await fetch(`${baseUrl}/api/account/upgrade`, {
+    const response = await sessionFetch(`${baseUrl}/api/account/upgrade`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
     })
     assert.equal(response.status, 200)
   }
-  const maxLevelAccount = await fetch(`${baseUrl}/api/account`).then((response) => response.json())
+  const maxLevelAccount = await sessionFetch(`${baseUrl}/api/account`).then((response) => response.json())
   assert.equal(maxLevelAccount.level, 80)
   assert.equal(maxLevelAccount.nextUpgradeCost, null)
 
-  const maxLevelUpgrade = await fetch(`${baseUrl}/api/account/upgrade`, {
+  const maxLevelUpgrade = await sessionFetch(`${baseUrl}/api/account/upgrade`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({}),
@@ -389,7 +393,8 @@ test('account points fund upgrades with rising costs and enforce the level cap',
 
 test('account settings and game reward assumptions can be saved', async (context) => {
   const database = createDatabase(':memory:')
-  const server = createApi(database).listen(0)
+  const { app, sessionFetch } = createSessionApi(database)
+  const server = app.listen(0)
   context.after(() => {
     server.close()
     database.close()
@@ -399,7 +404,7 @@ test('account settings and game reward assumptions can be saved', async (context
   assert.ok(address && typeof address === 'object')
   const baseUrl = `http://127.0.0.1:${address.port}`
 
-  const updateAccount = await fetch(`${baseUrl}/api/account`, {
+  const updateAccount = await sessionFetch(`${baseUrl}/api/account`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ level: 36, points: 250, nextUpgradeCost: 123 }),
@@ -416,7 +421,7 @@ test('account settings and game reward assumptions can be saved', async (context
     averageMatchMinutes: 40,
   })
 
-  const manualUpgrade = await fetch(`${baseUrl}/api/account/upgrade`, {
+  const manualUpgrade = await sessionFetch(`${baseUrl}/api/account/upgrade`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({}),
@@ -436,7 +441,7 @@ test('account settings and game reward assumptions can be saved', async (context
     cost: 123,
   })
 
-  const updateRewards = await fetch(`${baseUrl}/api/account/game-rewards`, {
+  const updateRewards = await sessionFetch(`${baseUrl}/api/account/game-rewards`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pointsPerWin: 35, pointsPerLoss: 12, averageMatchMinutes: 42.5 }),
@@ -447,14 +452,14 @@ test('account settings and game reward assumptions can be saved', async (context
   assert.equal(account.pointsPerLoss, 12)
   assert.equal(account.averageMatchMinutes, 42.5)
 
-  const invalidRewards = await fetch(`${baseUrl}/api/account/game-rewards`, {
+  const invalidRewards = await sessionFetch(`${baseUrl}/api/account/game-rewards`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pointsPerWin: -1, pointsPerLoss: 12, averageMatchMinutes: 42.5 }),
   })
   assert.equal(invalidRewards.status, 400)
 
-  const invalidMatchTime = await fetch(`${baseUrl}/api/account/game-rewards`, {
+  const invalidMatchTime = await sessionFetch(`${baseUrl}/api/account/game-rewards`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ pointsPerWin: 35, pointsPerLoss: 12, averageMatchMinutes: 0 }),
@@ -464,7 +469,8 @@ test('account settings and game reward assumptions can be saved', async (context
 
 test('point history records changes and reverses account effects atomically', async (context) => {
   const database = createDatabase(':memory:')
-  const server = createApi(database).listen(0)
+  const { app, sessionFetch } = createSessionApi(database)
+  const server = app.listen(0)
   context.after(() => {
     server.close()
     database.close()
@@ -474,46 +480,46 @@ test('point history records changes and reverses account effects atomically', as
   assert.ok(address && typeof address === 'object')
   const baseUrl = `http://127.0.0.1:${address.port}`
 
-  const initialHistory = await fetch(`${baseUrl}/api/account/transactions`).then((response) => response.json())
+  const initialHistory = await sessionFetch(`${baseUrl}/api/account/transactions`).then((response) => response.json())
   assert.deepEqual(initialHistory, [])
 
-  const addResponse = await fetch(`${baseUrl}/api/account/points`, {
+  const addResponse = await sessionFetch(`${baseUrl}/api/account/points`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ amount: 100 }),
   })
   assert.equal(addResponse.status, 200)
-  let history = await fetch(`${baseUrl}/api/account/transactions`).then((response) => response.json())
+  let history = await sessionFetch(`${baseUrl}/api/account/transactions`).then((response) => response.json())
   assert.equal(history[0].actionType, 'points_added')
   assert.equal(history[0].pointsDelta, 100)
   assert.equal(history[0].balanceAfter, 101)
 
-  const reverseAdd = await fetch(`${baseUrl}/api/account/transactions/${history[0].id}/reverse`, {
+  const reverseAdd = await sessionFetch(`${baseUrl}/api/account/transactions/${history[0].id}/reverse`, {
     method: 'POST',
   })
   assert.equal(reverseAdd.status, 200)
   assert.equal((await reverseAdd.json()).account.points, 1)
-  history = await fetch(`${baseUrl}/api/account/transactions`).then((response) => response.json())
+  history = await sessionFetch(`${baseUrl}/api/account/transactions`).then((response) => response.json())
   assert.equal(history[0].actionType, 'reversal')
   assert.equal(history[0].reversible, false)
   assert.equal(history[1].reversed, true)
 
-  const secondAdd = await fetch(`${baseUrl}/api/account/points`, {
+  const secondAdd = await sessionFetch(`${baseUrl}/api/account/points`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ amount: 100 }),
   })
   assert.equal(secondAdd.status, 200)
-  const manualUpdate = await fetch(`${baseUrl}/api/account`, {
+  const manualUpdate = await sessionFetch(`${baseUrl}/api/account`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ level: 35, points: 250, nextUpgradeCost: 90 }),
   })
   assert.equal(manualUpdate.status, 200)
-  history = await fetch(`${baseUrl}/api/account/transactions`).then((response) => response.json())
+  history = await sessionFetch(`${baseUrl}/api/account/transactions`).then((response) => response.json())
   const manualTransaction = history.find((transaction) => transaction.actionType === 'manual_adjustment')
   assert.equal(manualTransaction.pointsDelta, 149)
-  const reverseManual = await fetch(`${baseUrl}/api/account/transactions/${manualTransaction.id}/reverse`, {
+  const reverseManual = await sessionFetch(`${baseUrl}/api/account/transactions/${manualTransaction.id}/reverse`, {
     method: 'POST',
   })
   assert.equal(reverseManual.status, 200)
@@ -522,15 +528,15 @@ test('point history records changes and reverses account effects atomically', as
   assert.equal(restoredAccount.points, 101)
   assert.equal(restoredAccount.nextUpgradeCost, 88)
 
-  const upgrade = await fetch(`${baseUrl}/api/account/upgrade`, {
+  const upgrade = await sessionFetch(`${baseUrl}/api/account/upgrade`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({}),
   })
   assert.equal(upgrade.status, 200)
-  history = await fetch(`${baseUrl}/api/account/transactions`).then((response) => response.json())
+  history = await sessionFetch(`${baseUrl}/api/account/transactions`).then((response) => response.json())
   const upgradeTransaction = history.find((transaction) => transaction.actionType === 'upgrade')
-  const reverseUpgrade = await fetch(`${baseUrl}/api/account/transactions/${upgradeTransaction.id}/reverse`, {
+  const reverseUpgrade = await sessionFetch(`${baseUrl}/api/account/transactions/${upgradeTransaction.id}/reverse`, {
     method: 'POST',
   })
   assert.equal(reverseUpgrade.status, 200)
@@ -544,22 +550,22 @@ test('point history records changes and reverses account effects atomically', as
     tier: 'starter',
     iconUrl: '',
   }])
-  const unlock = await fetch(`${baseUrl}/api/heroes/unlocked`, {
+  const unlock = await sessionFetch(`${baseUrl}/api/heroes/unlocked`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ heroes: [{ id: 'arc_warden', unlocked: true }] }),
   })
   assert.equal(unlock.status, 200)
-  history = await fetch(`${baseUrl}/api/account/transactions`).then((response) => response.json())
+  history = await sessionFetch(`${baseUrl}/api/account/transactions`).then((response) => response.json())
   const unlockTransaction = history.find((transaction) => transaction.actionType === 'hero_unlock')
-  const reverseUnlock = await fetch(`${baseUrl}/api/account/transactions/${unlockTransaction.id}/reverse`, {
+  const reverseUnlock = await sessionFetch(`${baseUrl}/api/account/transactions/${unlockTransaction.id}/reverse`, {
     method: 'POST',
   })
   assert.equal(reverseUnlock.status, 200)
   assert.equal(database.listHeroes()[0].unlocked, false)
   assert.equal((await reverseUnlock.json()).account.points, 101)
 
-  const alreadyReversed = await fetch(`${baseUrl}/api/account/transactions/${unlockTransaction.id}/reverse`, {
+  const alreadyReversed = await sessionFetch(`${baseUrl}/api/account/transactions/${unlockTransaction.id}/reverse`, {
     method: 'POST',
   })
   assert.equal(alreadyReversed.status, 409)
