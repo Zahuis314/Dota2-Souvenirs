@@ -2,9 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import './App.css'
 import CollectionTools from './CollectionTools'
+import SouvenirPath from './SouvenirPathPage'
 import { ROUTES, routeLinkClick, useRoute } from './routes'
 import { apiFetch, apiRequest, exportLinkClick } from './collectionStorage'
 import { calculateHeroExclusiveProgress } from './heroExclusiveProgress'
+import { loadImagePixels, readFileAsDataUrl } from './imagePixels'
+import { analyzeScreenshot } from './screenshotGrid'
 import type {
   Account,
   AvailabilityFilter,
@@ -61,6 +64,8 @@ type ItemMetadata = {
   group: string
 }
 type CompletionHistorySortKey = 'date' | 'souvenir' | 'category' | 'status'
+
+const compareSouvenirIds = (a: Souvenir, b: Souvenir) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
 
 const INITIAL_ACCOUNT_LEVEL = 34
 const INITIAL_UPGRADE_COST = 88
@@ -254,6 +259,7 @@ function App() {
   const [selectedTags, setSelectedTags] = useState<string[]>([])
   const [selectedHero, setSelectedHero] = useState<string | null>(null)
   const [groupByCategory, setGroupByCategory] = useState(true)
+  const [sortById, setSortById] = useState(false)
   const [loading, setLoading] = useState(true)
   const [savingId, setSavingId] = useState<string | null>(null)
   const [savingHeroChanges, setSavingHeroChanges] = useState(false)
@@ -402,7 +408,11 @@ function App() {
     }
   }, [activeFilters, souvenirs])
   const visibleSouvenirs = facetSouvenirs.visible
-  const displayedSouvenirs = advancedReady ? advancedItems : visibleSouvenirs
+  const baseDisplayedSouvenirs = advancedReady ? advancedItems : visibleSouvenirs
+  const displayedSouvenirs = useMemo(
+    () => (sortById ? [...baseDisplayedSouvenirs].sort(compareSouvenirIds) : baseDisplayedSouvenirs),
+    [baseDisplayedSouvenirs, sortById],
+  )
   const statusAllCount = facetSouvenirs.status.length
   const statusIncompleteCount = facetSouvenirs.status.filter((item) => !item.completed).length
   const statusCompletedCount = facetSouvenirs.status.length - statusIncompleteCount
@@ -476,9 +486,7 @@ function App() {
     })
   }
 
-  const bulkCompletion = async (completed: boolean) => {
-    const items = souvenirs.filter((item) => selectedIds.has(item.id))
-    if (items.length === 0) return
+  const saveBatchCompletion = async (items: Souvenir[], completed: boolean): Promise<number | null> => {
     setSavingId('bulk')
     setFeedback(null)
     try {
@@ -497,17 +505,58 @@ function App() {
         for (const item of items) delete next[item.id]
         return next
       })
-      setSelectedIds(new Set())
       void refreshActivity()
-      setFeedback({ error: false, message: `Updated ${responses.length} souvenirs.` })
+      return responses.length
     } catch (error) {
       setFeedback({
         error: true,
         message: error instanceof Error ? error.message : 'Could not complete the bulk update.',
       })
+      return null
     } finally {
       setSavingId(null)
     }
+  }
+
+  const bulkCompletion = async (completed: boolean) => {
+    const items = souvenirs.filter((item) => selectedIds.has(item.id))
+    if (items.length === 0) return
+    const saved = await saveBatchCompletion(items, completed)
+    if (saved === null) return
+    setSelectedIds(new Set())
+    setFeedback({ error: false, message: `Updated ${saved} souvenirs.` })
+  }
+
+  // Marks the souvenirs shown as collected in a grid screenshot. Only collected cells are applied; gray cells are left as they are.
+  const importScreenshot = async (file: File) => {
+    setFeedback(null)
+    setSavingId('screenshot')
+    let items: Souvenir[]
+    try {
+      // The game's grid is ordered by souvenir id, so icons are matched in that order.
+      const ordered = [...souvenirs].sort(compareSouvenirIds)
+      const screenshotUrl = await readFileAsDataUrl(file)
+      const [screenshot, icons] = await Promise.all([
+        loadImagePixels(screenshotUrl),
+        Promise.all(ordered.map((item) => loadImagePixels(item.iconUrl))),
+      ])
+      const { collected } = analyzeScreenshot(screenshot, icons)
+      items = ordered.filter((item, index) => collected[index] && !item.completed)
+    } catch (error) {
+      setSavingId(null)
+      setFeedback({
+        error: true,
+        message: error instanceof Error ? error.message : 'Could not read the screenshot.',
+      })
+      return
+    }
+    if (items.length === 0) {
+      setSavingId(null)
+      setFeedback({ error: false, message: 'No new collected souvenirs found in the screenshot.' })
+      return
+    }
+    const saved = await saveBatchCompletion(items, true)
+    if (saved !== null) setFeedback({ error: false, message: `Marked ${saved} souvenirs collected from the screenshot.` })
   }
 
   const notify = (message: string) => {
@@ -1061,6 +1110,18 @@ function App() {
           <label className="button button-muted import-button">
             <span aria-hidden="true">↑</span> Import
             <input ref={fileInput} type="file" accept=".json,.csv,application/json,text/csv" onChange={handleImport} />
+          </label>
+          <label className="button button-muted import-button">
+            <span aria-hidden="true">↑</span> Import screenshot
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              onChange={(event) => {
+                const file = event.target.files?.[0]
+                event.target.value = ''
+                if (file) void importScreenshot(file)
+              }}
+            />
           </label>
           <a className="button button-muted export-button" href="/api/export?format=csv" download onClick={(event) => exportLinkClick(event, '/api/export?format=csv')}>
             <span aria-hidden="true">↓</span> Export
@@ -1661,6 +1722,14 @@ function App() {
           >
             Group by primary category
           </button>
+          <button
+            type="button"
+            className={`group-toggle${sortById ? ' is-active' : ''}`}
+            aria-pressed={sortById}
+            onClick={() => setSortById((current) => !current)}
+          >
+            Sort by ID
+          </button>
         </div>
       </nav>
 
@@ -1835,20 +1904,14 @@ function App() {
         </section>
       ) : (
         <section className="catalog-grid" aria-label="Souvenir entries">
-          {visibleSouvenirs.map(renderSouvenirCard)}
+          {displayedSouvenirs.map(renderSouvenirCard)}
         </section>
       )}
 
         </>
       )}
 
-      {route === 'path' && (
-        <section className="path-placeholder" aria-labelledby="path-title">
-          <p className="eyebrow">SOUVENIR PATH</p>
-          <h1 id="path-title">Coming soon</h1>
-          <p>This page will hold the souvenir path planner.</p>
-        </section>
-      )}
+      {route === 'path' && <SouvenirPath />}
 
       <footer className="page-footer">
         <span>Stored on this device · SQLite</span>
