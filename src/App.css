@@ -16,6 +16,37 @@
   border-bottom: 1px solid var(--line);
 }
 
+.site-nav {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.site-nav a {
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+
+.site-nav a:hover,
+.site-nav a.is-active {
+  color: var(--text);
+  border-color: var(--text);
+}
+
+.path-placeholder {
+  margin: 48px auto;
+  max-width: 640px;
+  padding: 32px;
+  border: 1px solid var(--line);
+}
+
 .brand {
   display: inline-flex;
   align-items: center;

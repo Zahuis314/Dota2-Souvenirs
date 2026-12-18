@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import { apiRequest, csvCell, downloadText, usePersistentState } from './collectionStorage'
 import type { Account, Hero, PointTransaction, Souvenir } from './types'
+import type { AppRoute } from './routes'
 
 const SESSIONS_PER_PAGE = 10
 
@@ -145,6 +146,7 @@ function readFile(file: File) {
 }
 
 export default function CollectionTools({
+  page,
   souvenirs,
   heroes,
   account,
@@ -159,6 +161,7 @@ export default function CollectionTools({
   onNotify,
   onAccountRefresh,
 }: {
+  page: AppRoute
   souvenirs: Souvenir[]
   heroes: Hero[]
   account: Account | null
@@ -184,7 +187,7 @@ export default function CollectionTools({
   const [accountProfileDraft, setAccountProfileDraft] = useState({ id: '', name: '' })
   const [filters, setFilters] = usePersistentState<AdvancedFilters>('ledger:advanced-filters', EMPTY_FILTERS)
   const [viewMode, setViewMode] = usePersistentState<ViewMode>('ledger:view-mode', 'cards')
-  const [activePanel, setActivePanel] = useState('overview')
+  const [selectedPanel, setActivePanel] = useState('overview')
   const [presetName, setPresetName] = useState('')
   const [sessionDraft, setSessionDraft] = useState({
     outcome: 'win' as 'win' | 'loss',
@@ -348,8 +351,6 @@ export default function CollectionTools({
         document.querySelector<HTMLInputElement>('#advanced-search')?.focus()
       } else if (event.key.toLowerCase() === 'b') {
         setActivePanel('overview')
-      } else if (event.key.toLowerCase() === 'd') {
-        setActivePanel('data')
       } else if (event.key.toLowerCase() === 'n') {
         setActivePanel('sessions')
       } else if (event.key === 'Escape') {
@@ -851,24 +852,30 @@ export default function CollectionTools({
     }
   }
 
-  const panels = [
+  const workspacePanels: ReadonlyArray<readonly [string, string]> = [
     ['overview', 'Dashboard'],
     ['search', 'Search'],
     ['heroes', 'Heroes'],
     ['sessions', 'Sessions'],
     ['points', 'Points'],
+  ]
+  const settingsPanels: ReadonlyArray<readonly [string, string]> = [
     ['preferences', 'Preferences'],
     ['data', 'Data tools'],
-  ] as const
+  ]
+  const panels = page === 'settings' ? settingsPanels : workspacePanels
+  const activePanel = panels.some(([id]) => id === selectedPanel) ? selectedPanel : panels[0][0]
+
+  if (page === 'souvenirs' || page === 'path') return null
 
   return (
     <section className="power-tools" aria-label="Collection management tools">
       <div className="power-tools-heading">
         <div>
-          <p className="eyebrow">COLLECTION WORKSPACE</p>
-          <h2>Plan, filter, and maintain your ledger</h2>
+          <p className="eyebrow">{page === 'settings' ? 'SETTINGS' : 'COLLECTION WORKSPACE'}</p>
+          <h2>{page === 'settings' ? 'Preferences and data tools' : 'Plan, filter, and maintain your ledger'}</h2>
         </div>
-        <span className="shortcut-hint">Shortcuts: / search · B dashboard · N sessions · D data</span>
+        {page === 'workspace' && <span className="shortcut-hint">Shortcuts: / search · B dashboard · N sessions</span>}
       </div>
       <nav className="workspace-tabs" aria-label="Collection workspace sections">
         {panels.map(([id, label]) => (

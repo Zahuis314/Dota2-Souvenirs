@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import './App.css'
 import CollectionTools from './CollectionTools'
+import { ROUTES, routeLinkClick, useRoute } from './routes'
 import { apiFetch, apiRequest, exportLinkClick } from './collectionStorage'
 import { calculateHeroExclusiveProgress } from './heroExclusiveProgress'
 import type {
@@ -262,6 +263,7 @@ function App() {
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null)
   const [importIssues, setImportIssues] = useState<ImportIssue[]>([])
   const [advancedItems, setAdvancedItems] = useState<Souvenir[]>([])
+  const [route, navigate] = useRoute()
   const [advancedReady, setAdvancedReady] = useState(false)
   const [viewMode, setViewMode] = useState<'cards' | 'compact' | 'table'>('cards')
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
@@ -1003,13 +1005,42 @@ function App() {
   return (
     <main className="app-shell" data-view-mode={viewMode}>
       <header className="topbar">
-        <a className="brand" href="/" aria-label="Souvenir Ledger home">
+        <a className="brand" href="/souvenirs" onClick={(event) => routeLinkClick(event, navigate, '/souvenirs')} aria-label="Souvenir Ledger home">
           <span className="brand-mark" aria-hidden="true">S</span>
           <span>FIELD NOTES <span className="brand-divider">/</span> COLLECTION LOG</span>
         </a>
+        <nav className="site-nav" aria-label="Pages">
+          {ROUTES.map((item) => (
+            <a
+              key={item.path}
+              href={item.path}
+              className={route === item.route ? 'is-active' : undefined}
+              aria-current={route === item.route ? 'page' : undefined}
+              onClick={(event) => routeLinkClick(event, navigate, item.path)}
+            >
+              {item.label}
+            </a>
+          ))}
+        </nav>
         <span className="local-badge"><span aria-hidden="true">●</span> LOCAL LIBRARY</span>
       </header>
 
+      {feedback && (
+        <div className={`feedback${feedback.error ? ' feedback-error' : ''}`} role={feedback.error ? 'alert' : 'status'}>
+          <span>{feedback.message}</span>
+          <button type="button" onClick={() => setFeedback(null)} aria-label="Dismiss message">×</button>
+        </div>
+      )}
+      {importIssues.length > 0 && (
+        <ul className="import-issues" aria-label="Import row errors">
+          {importIssues.map((issue, index) => (
+            <li key={`${issue.row}-${index}`}>Row {issue.row}: {issue.message}</li>
+          ))}
+        </ul>
+      )}
+
+      {route === 'souvenirs' && (
+        <>
       <section className="intro" aria-labelledby="page-title">
         <p className="eyebrow">YOUR PERSONAL ARCHIVE</p>
         <h1 id="page-title">Souvenir ledger</h1>
@@ -1037,7 +1068,11 @@ function App() {
         </div>
       </section>
 
+        </>
+      )}
+
       <CollectionTools
+        page={route}
         souvenirs={souvenirs}
         heroes={heroes}
         account={account}
@@ -1053,6 +1088,7 @@ function App() {
         onAccountRefresh={() => void loadCatalog()}
       />
 
+      {route === 'workspace' && (
       <details className="points-section" open>
         <summary className="points-section-summary">
           <span>
@@ -1503,7 +1539,10 @@ function App() {
       </section>
         </div>
       </details>
+      )}
 
+      {route === 'souvenirs' && (
+        <>
       <section className="hero-filter-section" aria-labelledby="hero-filter-title">
         <div className="hero-filter-header">
           <div>
@@ -1721,20 +1760,6 @@ function App() {
         </div>
       </section>
 
-      {feedback && (
-        <div className={`feedback${feedback.error ? ' feedback-error' : ''}`} role={feedback.error ? 'alert' : 'status'}>
-          <span>{feedback.message}</span>
-          <button type="button" onClick={() => setFeedback(null)} aria-label="Dismiss message">×</button>
-        </div>
-      )}
-      {importIssues.length > 0 && (
-        <ul className="import-issues" aria-label="Import row errors">
-          {importIssues.map((issue, index) => (
-            <li key={`${issue.row}-${index}`}>Row {issue.row}: {issue.message}</li>
-          ))}
-        </ul>
-      )}
-
       {loading ? (
         <div className="empty-state" role="status">Loading your collection…</div>
       ) : souvenirs.length === 0 ? (
@@ -1811,6 +1836,17 @@ function App() {
       ) : (
         <section className="catalog-grid" aria-label="Souvenir entries">
           {visibleSouvenirs.map(renderSouvenirCard)}
+        </section>
+      )}
+
+        </>
+      )}
+
+      {route === 'path' && (
+        <section className="path-placeholder" aria-labelledby="path-title">
+          <p className="eyebrow">SOUVENIR PATH</p>
+          <h1 id="path-title">Coming soon</h1>
+          <p>This page will hold the souvenir path planner.</p>
         </section>
       )}
 
