@@ -5,7 +5,8 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { createDatabase } from '../server/db.js'
+import { createTestUser } from './session.js'
+import { createDatabase } from '../server/sqlite-node.js'
 import { syncIconAssets } from '../server/icon-assets.js'
 
 test('icon sync downloads manifest assets, updates local URLs, and reloads SQLite', async (context) => {
@@ -74,10 +75,11 @@ test('icon sync downloads manifest assets, updates local URLs, and reloads SQLit
     png,
   )
 
-  const database = createDatabase(path.join(projectDirectory, 'data', 'souvenirs.sqlite'))
+  const database = createDatabase(path.join(projectDirectory, 'data', 'app.sqlite'))
   try {
-    assert.equal(database.get('item_sample').iconUrl, '/icons/souvenirs/item_sample.png')
-    assert.equal(database.listHeroes()[0].iconUrl, '/icons/heroes/npc_dota_hero_sample.png')
+    const { db } = createTestUser(database)
+    assert.equal(db.get('item_sample').iconUrl, '/icons/souvenirs/item_sample.png')
+    assert.equal(db.listHeroes()[0].iconUrl, '/icons/heroes/npc_dota_hero_sample.png')
   } finally {
     database.close()
   }

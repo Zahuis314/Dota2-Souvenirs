@@ -4,6 +4,7 @@ export type Hero = {
   tier: string
   iconUrl: string
   unlocked: boolean
+  completed: boolean
 }
 
 export type Account = {

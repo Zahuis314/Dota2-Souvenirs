@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import './App.css'
 import CollectionTools from './CollectionTools'
-import { apiRequest } from './collectionStorage'
+import { apiFetch, apiRequest, exportLinkClick } from './collectionStorage'
 import { calculateHeroExclusiveProgress } from './heroExclusiveProgress'
 import type {
   Account,
@@ -211,11 +211,11 @@ async function fetchCatalogData(): Promise<{
   activity: ActivityEntry[]
 }> {
   const [souvenirsResponse, heroesResponse, accountResponse, transactionsResponse, activityResponse] = await Promise.all([
-    fetch('/api/souvenirs'),
-    fetch('/api/heroes'),
-    fetch('/api/account'),
-    fetch('/api/account/transactions'),
-    fetch('/api/activity'),
+    apiFetch('/api/souvenirs'),
+    apiFetch('/api/heroes'),
+    apiFetch('/api/account'),
+    apiFetch('/api/account/transactions'),
+    apiFetch('/api/activity'),
   ])
   const [souvenirs, heroes, account, transactions, activity] = await Promise.all([
     responseJson<Souvenir[]>(souvenirsResponse),
@@ -256,6 +256,7 @@ function App() {
   const [loading, setLoading] = useState(true)
   const [savingId, setSavingId] = useState<string | null>(null)
   const [savingHeroChanges, setSavingHeroChanges] = useState(false)
+  const [savingHeroCompletionId, setSavingHeroCompletionId] = useState<string | null>(null)
   const [savingAccount, setSavingAccount] = useState(false)
   const [reversingTransactionId, setReversingTransactionId] = useState<number | null>(null)
   const [feedback, setFeedback] = useState<{ error: boolean; message: string } | null>(null)
@@ -298,12 +299,12 @@ function App() {
   }
 
   const refreshPointTransactions = async () => {
-    const response = await fetch('/api/account/transactions')
+    const response = await apiFetch('/api/account/transactions')
     setPointTransactions(await responseJson<PointTransaction[]>(response))
   }
 
   const refreshActivity = async () => {
-    const response = await fetch('/api/activity')
+    const response = await apiFetch('/api/activity')
     setActivity(await responseJson<ActivityEntry[]>(response))
   }
 
@@ -479,7 +480,7 @@ function App() {
     setSavingId('bulk')
     setFeedback(null)
     try {
-      const responses = await Promise.all(items.map((item) => fetch(
+      const responses = await Promise.all(items.map((item) => apiFetch(
         `/api/souvenirs/${encodeURIComponent(item.id)}/completion`,
         {
           method: 'PUT',
@@ -578,7 +579,7 @@ function App() {
     setSavingId(item.id)
     setFeedback(null)
     try {
-      const response = await fetch(`/api/souvenirs/${encodeURIComponent(item.id)}/completion`, {
+      const response = await apiFetch(`/api/souvenirs/${encodeURIComponent(item.id)}/completion`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ completed: pending[item.id] }),
@@ -599,6 +600,27 @@ function App() {
       })
     } finally {
       setSavingId(null)
+    }
+  }
+
+  const toggleHeroCompleted = async (hero: Hero) => {
+    setSavingHeroCompletionId(hero.id)
+    setFeedback(null)
+    try {
+      const response = await apiFetch(`/api/heroes/${encodeURIComponent(hero.id)}/completed`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ completed: !hero.completed }),
+      })
+      const saved = await responseJson<Hero>(response)
+      setHeroes((current) => current.map((entry) => (entry.id === saved.id ? { ...entry, completed: saved.completed } : entry)))
+    } catch (error) {
+      setFeedback({
+        error: true,
+        message: error instanceof Error ? error.message : 'Could not update the hero.',
+      })
+    } finally {
+      setSavingHeroCompletionId(null)
     }
   }
 
@@ -624,7 +646,7 @@ function App() {
     setSavingHeroChanges(true)
     setFeedback(null)
     try {
-      const response = await fetch('/api/heroes/unlocked', {
+      const response = await apiFetch('/api/heroes/unlocked', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ heroes: updates }),
@@ -667,7 +689,7 @@ function App() {
     setSavingAccount(true)
     setFeedback(null)
     try {
-      const response = await fetch('/api/account/points', {
+      const response = await apiFetch('/api/account/points', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ amount }),
@@ -693,7 +715,7 @@ function App() {
     setSavingAccount(true)
     setFeedback(null)
     try {
-      const response = await fetch('/api/account/upgrade', {
+      const response = await apiFetch('/api/account/upgrade', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
@@ -761,7 +783,7 @@ function App() {
     setSavingAccount(true)
     setFeedback(null)
     try {
-      const response = await fetch('/api/account', {
+      const response = await apiFetch('/api/account', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ level, points, nextUpgradeCost }),
@@ -785,7 +807,7 @@ function App() {
     setReversingTransactionId(transaction.id)
     setFeedback(null)
     try {
-      const response = await fetch(`/api/account/transactions/${transaction.id}/reverse`, {
+      const response = await apiFetch(`/api/account/transactions/${transaction.id}/reverse`, {
         method: 'POST',
       })
       const result = await responseJson<{ account: Account; transactionId: number }>(response)
@@ -828,7 +850,7 @@ function App() {
     setSavingAccount(true)
     setFeedback(null)
     try {
-      const response = await fetch('/api/account/game-rewards', {
+      const response = await apiFetch('/api/account/game-rewards', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pointsPerWin, pointsPerLoss, averageMatchMinutes }),
@@ -865,7 +887,7 @@ function App() {
     setFeedback(null)
     setImportIssues([])
     try {
-      const response = await fetch(`/api/import?format=${extension}`, {
+      const response = await apiFetch(`/api/import?format=${extension}`, {
         method: 'POST',
         headers: { 'Content-Type': 'text/plain' },
         body: await file.text(),
@@ -1009,7 +1031,7 @@ function App() {
             <span aria-hidden="true">↑</span> Import
             <input ref={fileInput} type="file" accept=".json,.csv,application/json,text/csv" onChange={handleImport} />
           </label>
-          <a className="button button-muted export-button" href="/api/export?format=csv" download>
+          <a className="button button-muted export-button" href="/api/export?format=csv" download onClick={(event) => exportLinkClick(event, '/api/export?format=csv')}>
             <span aria-hidden="true">↓</span> Export
           </a>
         </div>
@@ -1511,10 +1533,11 @@ function App() {
               <div className="hero-roster-card" key={hero.id}>
                 <button
                   type="button"
-                  className={`hero-filter-card${selectedHero === hero.id ? ' is-selected' : ''}${exclusivesComplete ? ' has-all-exclusives' : ''}`}
+                  className={`hero-filter-card${selectedHero === hero.id ? ' is-selected' : ''}${exclusivesComplete ? ' has-all-exclusives' : ''}${hero.completed ? ' has-completed-mark' : ''}`}
                   aria-pressed={selectedHero === hero.id}
                   onClick={() => setSelectedHero(hero.id)}
                 >
+                  {hero.completed && <span className="hero-completed-corner" aria-label="Completed" title="Completed" />}
                   <span className="hero-card-portrait">
                     <CatalogImage
                       src={hero.iconUrl}
@@ -1540,6 +1563,15 @@ function App() {
                   onClick={() => toggleHeroUnlock(hero)}
                 >
                   {unlocked ? 'Lock hero' : `Unlock · ${account?.heroUnlockCost ?? 100} pts`}
+                </button>
+                <button
+                  type="button"
+                  className={`hero-completed-toggle${hero.completed ? ' is-completed' : ''}`}
+                  aria-pressed={hero.completed}
+                  disabled={savingHeroCompletionId === hero.id || savingHeroChanges}
+                  onClick={() => void toggleHeroCompleted(hero)}
+                >
+                  {hero.completed ? 'Completed' : 'Mark completed'}
                 </button>
               </div>
             )
@@ -1784,7 +1816,7 @@ function App() {
 
       <footer className="page-footer">
         <span>Stored on this device · SQLite</span>
-        <a href="/api/export?format=json" download>Download JSON backup</a>
+        <a href="/api/export?format=json" download onClick={(event) => exportLinkClick(event, '/api/export?format=json')}>Download JSON backup</a>
       </footer>
 
       {detailItem && (

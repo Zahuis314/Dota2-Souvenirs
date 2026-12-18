@@ -22,7 +22,7 @@ npm install
 npm run dev
 ```
 
-The Vite app runs at `http://localhost:5173` and proxies API requests to the local Express server at `http://localhost:3001`. The SQLite database is created at `data/souvenirs.sqlite`.
+The Vite app runs at `http://localhost:5173` and proxies API requests to the local Express server at `http://localhost:3001`. All signed-in Google accounts share one SQLite database, `data/app.sqlite` (`APP_DATABASE_PATH`). It holds users, sessions, the catalog, and every user's profiles, completion, and points. Each user's data is scoped to their own user ID, so collections stay separate. Legacy data from `data/users.sqlite`, `data/users/`, and `data/souvenirs.sqlite` is imported into it with `server/migrate-legacy.js`; those files are opened read-only and are not modified. Run the import once with `node server/migrate-legacy.js`; it prints a per-user report and is safe to rerun.
 
 To run the production build:
 
@@ -60,6 +60,30 @@ npm run db:sync-icons
 ```
 
 The command downloads PNGs from `https://midway-of-madness-wiki.pages.dev/` into `public/icons`, then reloads the v2 catalog while preserving completion state.
+
+## Google sign-in
+
+Everyone signs in with a Google account. Any Google account with a verified email can sign in; there is no allowlist.
+
+1. In [Google Cloud Console](https://console.cloud.google.com/), create an OAuth client ID of type **Web application**.
+2. Add `http://localhost:3001/api/auth/google/callback` to **Authorized redirect URIs** (use your production callback URL when deployed).
+3. Set these environment variables before starting the server:
+
+```sh
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=your-client-secret
+GOOGLE_REDIRECT_URI=http://localhost:3001/api/auth/google/callback   # optional; this is the default
+```
+
+Optional path: `APP_DATABASE_PATH` (default `data/app.sqlite`).
+
+Without the Google variables the app still starts, but sign-in shows a "not configured" message and the API returns 401 for all requests.
+
+## Guest mode
+
+The sign-in screen also offers **Continue as guest**. A guest session runs entirely in the browser: the same database logic runs on [sql.js](https://sql.js.org/) (SQLite compiled to WebAssembly), and the database is saved in IndexedDB (`souvenir-ledger-guest`). Guest data never leaves the browser and is not sent to the server. The catalog seed is loaded in the browser only for guest sessions, so signed-in users do not download it. The guest catalog comes from `data/v2/`, so that folder must exist when the app is built.
+
+Guest data is separate from Google accounts and is not migrated when you sign in. Clearing site data removes it. Use **End guest session** to return to the sign-in screen; the guest data stays in the browser.
 
 ## Load the bundled v2 data files
 

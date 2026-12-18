@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { createApi } from '../server/app.js'
 import { createAuth } from '../server/auth.js'
-import { createDatabase } from '../server/db.js'
-import { createUserDatabases, createUserStore } from '../server/users.js'
+import { loadDataDirectory } from '../server/data-loader.js'
+import { createDatabase } from '../server/sqlite-node.js'
+import { createUserStore } from '../server/users.js'
 
 const google = {
   clientId: 'client-id',
@@ -36,12 +35,14 @@ function fakeGoogle(profiles) {
   }
 }
 
-async function startServer(context, { store, userDatabases = { open: () => createDatabase(':memory:') }, google: config = google, fetchImpl }) {
-  const auth = createAuth({ store, userDatabases, google: config, fetchImpl })
+async function startServer(context, { database = createDatabase(':memory:'), google: config = google, fetchImpl } = {}) {
+  const store = createUserStore(database.raw)
+  const auth = createAuth({ store, database, google: config, fetchImpl })
   const server = createApi({ auth }).listen(0)
-  context.after(() => {
-    server.close()
-    store.close()
+  context.after(async () => {
+    server.closeAllConnections()
+    await new Promise((resolve) => server.close(resolve))
+    database.close()
   })
   await once(server, 'listening')
   return `http://127.0.0.1:${server.address().port}`
@@ -80,7 +81,7 @@ async function signInAs(baseUrl, code) {
 }
 
 test('API requests require a signed-in user', async (context) => {
-  const baseUrl = await startServer(context, { store: createUserStore(':memory:') })
+  const baseUrl = await startServer(context)
 
   const me = await fetch(`${baseUrl}/api/me`)
   assert.equal(me.status, 401)
@@ -91,7 +92,7 @@ test('API requests require a signed-in user', async (context) => {
 })
 
 test('Google sign-in reports unavailable when credentials are not configured', async (context) => {
-  const baseUrl = await startServer(context, { store: createUserStore(':memory:'), google: null })
+  const baseUrl = await startServer(context, { google: null })
 
   const response = await fetch(`${baseUrl}/api/auth/google`, { redirect: 'manual' })
   assert.equal(response.status, 302)
@@ -102,10 +103,7 @@ test('Google sign-in creates a session and rejects a mismatched state', async (c
   const profiles = {
     'good-code': { sub: 'google-1', email: 'ada@example.com', email_verified: true, name: 'Ada', picture: '' },
   }
-  const baseUrl = await startServer(context, {
-    store: createUserStore(':memory:'),
-    fetchImpl: fakeGoogle(profiles),
-  })
+  const baseUrl = await startServer(context, { fetchImpl: fakeGoogle(profiles) })
 
   const cookie = await signInAs(baseUrl, 'good-code')
   const me = await fetch(`${baseUrl}/api/me`, { headers: { cookie } })
@@ -124,10 +122,7 @@ test('unverified Google accounts cannot sign in', async (context) => {
   const profiles = {
     'unverified-code': { sub: 'google-2', email: 'eve@example.com', email_verified: false, name: 'Eve', picture: '' },
   }
-  const baseUrl = await startServer(context, {
-    store: createUserStore(':memory:'),
-    fetchImpl: fakeGoogle(profiles),
-  })
+  const baseUrl = await startServer(context, { fetchImpl: fakeGoogle(profiles) })
 
   const { stateCookie, state } = await signIn(baseUrl)
   const callback = await completeSignIn(baseUrl, 'unverified-code', { stateCookie, state })
@@ -136,21 +131,13 @@ test('unverified Google accounts cannot sign in', async (context) => {
 })
 
 test('each account has its own collection and logout ends the session', async (context) => {
-  const tempDirectory = mkdtempSync(path.join(tmpdir(), 'souvenir-users-'))
-  context.after(() => rmSync(tempDirectory, { recursive: true, force: true }))
-  const store = createUserStore(':memory:')
-  const userDatabases = createUserDatabases({
-    directory: path.join(tempDirectory, 'users'),
-    dataDirectory,
-    legacyDatabasePath: path.join(tempDirectory, 'missing.sqlite'),
-    store,
-  })
-  context.after(() => userDatabases.close())
+  const database = createDatabase(':memory:')
+  loadDataDirectory(dataDirectory, database)
   const profiles = {
     'ada-code': { sub: 'google-ada', email: 'ada@example.com', email_verified: true, name: 'Ada' },
     'bob-code': { sub: 'google-bob', email: 'bob@example.com', email_verified: true, name: 'Bob' },
   }
-  const baseUrl = await startServer(context, { store, userDatabases, fetchImpl: fakeGoogle(profiles) })
+  const baseUrl = await startServer(context, { database, fetchImpl: fakeGoogle(profiles) })
 
   const adaCookie = await signInAs(baseUrl, 'ada-code')
   const bobCookie = await signInAs(baseUrl, 'bob-code')
@@ -175,43 +162,4 @@ test('each account has its own collection and logout ends the session', async (c
   assert.equal(afterLogout.status, 401)
   const bobStillIn = await fetch(`${baseUrl}/api/me`, { headers: { cookie: bobCookie } })
   assert.equal(bobStillIn.status, 200)
-})
-
-test('the first account adopts the legacy database and later accounts start from the catalog', async (context) => {
-  const tempDirectory = mkdtempSync(path.join(tmpdir(), 'souvenir-legacy-'))
-  context.after(() => rmSync(tempDirectory, { recursive: true, force: true }))
-  const legacyPath = path.join(tempDirectory, 'souvenirs.sqlite')
-  const legacy = createDatabase(legacyPath)
-  legacy.loadCatalog([{
-    id: 'legacy-only',
-    name: 'Legacy Only',
-    category: 'Trinket',
-    description: '',
-    completed: false,
-    sourceData: { mainHeroes: [] },
-  }], [])
-  legacy.close()
-
-  const store = createUserStore(':memory:')
-  const userDatabases = createUserDatabases({
-    directory: path.join(tempDirectory, 'users'),
-    dataDirectory,
-    legacyDatabasePath: legacyPath,
-    store,
-  })
-  context.after(() => userDatabases.close())
-  const profiles = {
-    'first-code': { sub: 'google-first', email: 'first@example.com', email_verified: true, name: 'First' },
-    'second-code': { sub: 'google-second', email: 'second@example.com', email_verified: true, name: 'Second' },
-  }
-  const baseUrl = await startServer(context, { store, userDatabases, fetchImpl: fakeGoogle(profiles) })
-
-  const firstCookie = await signInAs(baseUrl, 'first-code')
-  const secondCookie = await signInAs(baseUrl, 'second-code')
-  const firstIds = (await (await fetch(`${baseUrl}/api/souvenirs`, { headers: { cookie: firstCookie } })).json()).map((item) => item.id)
-  const secondIds = (await (await fetch(`${baseUrl}/api/souvenirs`, { headers: { cookie: secondCookie } })).json()).map((item) => item.id)
-
-  assert.ok(firstIds.includes('legacy-only'))
-  assert.equal(secondIds.includes('legacy-only'), false)
-  assert.ok(secondIds.length > 0)
 })

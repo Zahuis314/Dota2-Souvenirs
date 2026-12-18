@@ -3,6 +3,8 @@ import type { ChangeEvent, FormEvent } from 'react'
 import { apiRequest, csvCell, downloadText, usePersistentState } from './collectionStorage'
 import type { Account, Hero, PointTransaction, Souvenir } from './types'
 
+const SESSIONS_PER_PAGE = 10
+
 type ViewMode = 'cards' | 'compact' | 'table'
 type SortMode = 'name' | 'category' | 'completion' | 'priority'
 type Priority = 'none' | 'low' | 'medium' | 'high'
@@ -16,7 +18,12 @@ type SessionLog = {
   outcome: 'win' | 'loss'
   minutes: number
   points: number
+  difficulty: number
   note: string
+  heroId: string
+  heroName: string
+  souvenirIds: string[]
+  souvenirNames: string[]
 }
 type RuleProfile = { id: string; name: string; win: number; loss: number; minutes: number }
 type Snapshot = {
@@ -33,8 +40,12 @@ type ServerSession = {
   startedAt: string
   durationMinutes: number
   pointsEarned: number
+  difficulty: number
   result: string
   notes: string
+  heroId: string | null
+  heroName: string | null
+  souvenirs: { id: string; name: string }[]
 }
 type ServerSnapshot = {
   id: string
@@ -103,6 +114,27 @@ const DEFAULT_PREFS: UiPreferences = {
 const priorityRank: Record<Priority, number> = { none: 0, low: 1, medium: 2, high: 3 }
 const RECENT_CUTOFF = Date.now() - 7 * 24 * 60 * 60 * 1000
 
+function durationFrom(minutes: string, seconds: string) {
+  const wholeMinutes = Number(minutes)
+  const wholeSeconds = Number(seconds)
+  return Number.isInteger(wholeMinutes) && wholeMinutes >= 0 && Number.isInteger(wholeSeconds) && wholeSeconds >= 0 && wholeSeconds < 60
+    ? wholeMinutes + wholeSeconds / 60
+    : NaN
+}
+
+function formatDuration(minutes: number) {
+  const totalSeconds = Math.round(minutes * 60)
+  return `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, '0')}`
+}
+
+function toLocalInputValue(date: Date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+}
+
+function startForMinutes(minutes: number) {
+  return toLocalInputValue(new Date(Date.now() - minutes * 60000))
+}
+
 function formatDate(value: string) {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
@@ -157,10 +189,40 @@ export default function CollectionTools({
   const [sessionDraft, setSessionDraft] = useState({
     outcome: 'win' as 'win' | 'loss',
     minutes: '40',
+    seconds: '0',
+    startedAt: startForMinutes(40),
     points: '0',
+    difficulty: '1',
     note: '',
+    heroId: '',
+    souvenirIds: [] as string[],
   })
+  const [souvenirSearch, setSouvenirSearch] = useState('')
+  const toggleSessionSouvenir = (id: string) => setSessionDraft((current) => ({
+    ...current,
+    souvenirIds: current.souvenirIds.includes(id)
+      ? current.souvenirIds.filter((value) => value !== id)
+      : [...current.souvenirIds, id],
+  }))
+  const souvenirById = useMemo(() => new Map(souvenirs.map((item) => [item.id, item])), [souvenirs])
+  const souvenirFitsHero = (item: Souvenir, heroId: string) => !heroId || item.heroes.some((hero) => hero.id === heroId)
+  const selectedSouvenirs = sessionDraft.souvenirIds
+    .map((id) => souvenirById.get(id))
+    .filter((item): item is Souvenir => Boolean(item))
+  const souvenirColumns = useMemo(() => {
+    const query = souvenirSearch.trim().toLowerCase()
+    const selectedSet = new Set(sessionDraft.souvenirIds)
+    const matches = souvenirs.filter((item) => souvenirFitsHero(item, sessionDraft.heroId) && (!query || item.name.toLowerCase().includes(query)))
+    const sortRows = (rows: Souvenir[]) => [...rows].sort((a, b) =>
+      Number(selectedSet.has(b.id)) - Number(selectedSet.has(a.id)) || a.name.localeCompare(b.name))
+    return [
+      { title: 'Collected', tone: 'collected', items: sortRows(matches.filter((item) => item.completed)) },
+      { title: 'Still needed', tone: 'needed', items: sortRows(matches.filter((item) => !item.completed)) },
+    ]
+  }, [souvenirs, souvenirSearch, sessionDraft.souvenirIds, sessionDraft.heroId])
   const [profileDraft, setProfileDraft] = useState({ name: '', win: '0', loss: '0', minutes: '40' })
+  const [sessionPage, setSessionPage] = useState(1)
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
   const [historyFilter, setHistoryFilter] = useState('all')
   const [historyDirection, setHistoryDirection] = useState('all')
   const [historySearch, setHistorySearch] = useState('')
@@ -232,7 +294,12 @@ export default function CollectionTools({
         outcome: session.result === 'loss' ? 'loss' : 'win',
         minutes: session.durationMinutes,
         points: session.pointsEarned,
+        difficulty: session.difficulty,
         note: session.notes,
+        heroId: session.heroId ?? '',
+        heroName: session.heroName ?? '',
+        souvenirIds: session.souvenirs.map((souvenir) => souvenir.id),
+        souvenirNames: session.souvenirs.map((souvenir) => souvenir.name),
       })))
       setSnapshots(serverSnapshots.map((snapshot) => ({
         id: snapshot.id,
@@ -376,6 +443,9 @@ export default function CollectionTools({
     && (historyDirection === 'all' || (historyDirection === 'gain' ? item.pointsDelta >= 0 : item.pointsDelta < 0))
     && (!historySearch || `${item.description} ${item.actionType}`.toLocaleLowerCase().includes(historySearch.toLocaleLowerCase())),
   )
+  const sessionPageCount = Math.max(1, Math.ceil(sessions.length / SESSIONS_PER_PAGE))
+  const currentSessionPage = Math.min(sessionPage, sessionPageCount)
+  const visibleSessions = sessions.slice((currentSessionPage - 1) * SESSIONS_PER_PAGE, currentSessionPage * SESSIONS_PER_PAGE)
   const winSessions = sessions.filter((session) => session.outcome === 'win')
   const lossSessions = sessions.filter((session) => session.outcome === 'loss')
   const derivedRewards = {
@@ -409,18 +479,43 @@ export default function CollectionTools({
     }).catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save the preset.'))
     setPresetName('')
   }
+  const resetSessionDraft = () => {
+    setEditingSessionId(null)
+    setSessionDraft({
+      outcome: 'win',
+      minutes: '40',
+      seconds: '0',
+      startedAt: startForMinutes(40),
+      points: '0',
+      difficulty: '1',
+      note: '',
+      heroId: '',
+      souvenirIds: [],
+    })
+  }
   const logSession = (event: FormEvent) => {
     event.preventDefault()
-    const minutes = Number(sessionDraft.minutes)
+    if (editingSessionId) {
+      void saveSessionEdit(editingSessionId)
+      return
+    }
+    const minutes = durationFrom(sessionDraft.minutes, sessionDraft.seconds)
     const points = Number(sessionDraft.points)
-    if (!Number.isFinite(minutes) || minutes <= 0 || !Number.isSafeInteger(points) || points < 0 || !account) return
+    const difficulty = Number(sessionDraft.difficulty)
+    const startedAt = new Date(sessionDraft.startedAt)
+    if (!Number.isFinite(minutes) || minutes <= 0 || !Number.isSafeInteger(points) || points < 0 || !Number.isSafeInteger(difficulty) || difficulty < 1 || Number.isNaN(startedAt.getTime()) || !account) return
     const entry: SessionLog = {
       id: crypto.randomUUID(),
-      createdAt: new Date().toISOString(),
+      createdAt: startedAt.toISOString(),
       outcome: sessionDraft.outcome,
       minutes,
       points,
+      difficulty,
       note: sessionDraft.note,
+      heroId: sessionDraft.heroId,
+      heroName: heroes.find((hero) => hero.id === sessionDraft.heroId)?.name ?? '',
+      souvenirIds: sessionDraft.souvenirIds,
+      souvenirNames: sessionDraft.souvenirIds.map((id) => souvenirs.find((item) => item.id === id)?.name ?? id),
     }
     setSessions((current) => [entry, ...current])
     void apiRequest('/api/sessions', {
@@ -431,13 +526,76 @@ export default function CollectionTools({
         startedAt: entry.createdAt,
         durationMinutes: entry.minutes,
         pointsEarned: entry.points,
+        difficulty: entry.difficulty,
         result: entry.outcome,
         notes: entry.note,
+        heroId: entry.heroId || null,
+        souvenirIds: entry.souvenirIds,
       }),
     }).then(() => onAccountRefresh())
       .catch((error: unknown) => setDataMessage(error instanceof Error ? error.message : 'Could not save the session.'))
     onNotify(`Session logged: ${points} points earned`)
-    setSessionDraft((current) => ({ ...current, points: '0', note: '' }))
+    setSessionDraft((current) => ({ ...current, startedAt: startForMinutes(durationFrom(current.minutes, current.seconds)), points: '0', note: '', souvenirIds: [] }))
+  }
+  const startEditSession = (session: SessionLog) => {
+    const wholeSeconds = Math.round(session.minutes * 60)
+    setEditingSessionId(session.id)
+    setSessionDraft({
+      outcome: session.outcome,
+      minutes: String(Math.floor(wholeSeconds / 60)),
+      seconds: String(wholeSeconds % 60),
+      startedAt: toLocalInputValue(new Date(session.createdAt)),
+      points: String(session.points),
+      difficulty: String(session.difficulty),
+      note: session.note,
+      heroId: session.heroId,
+      souvenirIds: session.souvenirIds,
+    })
+    document.getElementById('session-log-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+  const saveSessionEdit = async (sessionId: string) => {
+    const session = sessions.find((item) => item.id === sessionId)
+    const minutes = durationFrom(sessionDraft.minutes, sessionDraft.seconds)
+    const points = Number(sessionDraft.points)
+    const difficulty = Number(sessionDraft.difficulty)
+    const startedAt = new Date(sessionDraft.startedAt)
+    if (!session || !Number.isFinite(minutes) || minutes <= 0 || !Number.isSafeInteger(points) || points < 0 || !Number.isSafeInteger(difficulty) || difficulty < 1 || Number.isNaN(startedAt.getTime())) return
+    const heroName = heroes.find((hero) => hero.id === sessionDraft.heroId)?.name ?? ''
+    const souvenirNames = sessionDraft.souvenirIds.map((id) => souvenirs.find((item) => item.id === id)?.name ?? id)
+    try {
+      await apiRequest(`/api/sessions/${encodeURIComponent(session.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          startedAt: startedAt.toISOString(),
+          durationMinutes: minutes,
+          pointsEarned: points,
+          difficulty,
+          result: sessionDraft.outcome,
+          notes: sessionDraft.note,
+          heroId: sessionDraft.heroId || null,
+          souvenirIds: sessionDraft.souvenirIds,
+        }),
+      })
+      setSessions((current) => current.map((item) => item.id === session.id ? {
+        ...item,
+        createdAt: startedAt.toISOString(),
+        outcome: sessionDraft.outcome,
+        minutes,
+        points,
+        difficulty,
+        note: sessionDraft.note,
+        heroId: sessionDraft.heroId,
+        heroName,
+        souvenirIds: sessionDraft.souvenirIds,
+        souvenirNames,
+      } : item))
+      resetSessionDraft()
+      onAccountRefresh()
+      setDataMessage('Session updated.')
+    } catch (error) {
+      setDataMessage(error instanceof Error ? error.message : 'Could not update the session.')
+    }
   }
   const removeSession = async (session: SessionLog) => {
     if (!window.confirm(`Remove this ${session.outcome} session and subtract ${session.points} points?`)) return
@@ -856,8 +1014,8 @@ export default function CollectionTools({
       {activePanel === 'sessions' && (
         <div className="workspace-grid">
           <article className="workspace-card">
-            <h3>Log a game session</h3>
-            <form className="stack-form" onSubmit={logSession}>
+            <h3>{editingSessionId ? 'Edit session' : 'Log a game session'}</h3>
+            <form id="session-log-form" className="stack-form" onSubmit={logSession}>
               <label>Outcome<select value={sessionDraft.outcome} onChange={(event) => {
                 const outcome = event.target.value as 'win' | 'loss'
                 setSessionDraft({
@@ -866,25 +1024,150 @@ export default function CollectionTools({
                   points: String(outcome === 'win' ? account?.pointsPerWin ?? 0 : account?.pointsPerLoss ?? 0),
                 })
               }}><option value="win">Win</option><option value="loss">Loss</option></select></label>
-              <label>Minutes<input type="number" min="1" value={sessionDraft.minutes} onChange={(event) => setSessionDraft({ ...sessionDraft, minutes: event.target.value })} /></label>
+              <label>Minutes<input type="number" min="0" step="1" value={sessionDraft.minutes} onChange={(event) => {
+                const minutes = durationFrom(event.target.value, sessionDraft.seconds)
+                setSessionDraft({
+                  ...sessionDraft,
+                  minutes: event.target.value,
+                  startedAt: !editingSessionId && Number.isFinite(minutes) && minutes > 0 ? startForMinutes(minutes) : sessionDraft.startedAt,
+                })
+              }} /></label>
+              <label>Seconds<input type="number" min="0" max="59" step="1" value={sessionDraft.seconds} onChange={(event) => {
+                const minutes = durationFrom(sessionDraft.minutes, event.target.value)
+                setSessionDraft({
+                  ...sessionDraft,
+                  seconds: event.target.value,
+                  startedAt: !editingSessionId && Number.isFinite(minutes) && minutes > 0 ? startForMinutes(minutes) : sessionDraft.startedAt,
+                })
+              }} /></label>
+              <small>Duration: {Number.isFinite(durationFrom(sessionDraft.minutes, sessionDraft.seconds)) && durationFrom(sessionDraft.minutes, sessionDraft.seconds) > 0 ? formatDuration(durationFrom(sessionDraft.minutes, sessionDraft.seconds)) : '—'}</small>
+              <div className="session-started-field">
+                <label>Started<input type="datetime-local" value={sessionDraft.startedAt} onChange={(event) => setSessionDraft({ ...sessionDraft, startedAt: event.target.value })} /></label>
+                <button type="button" className="button button-muted" onClick={() => setSessionDraft({ ...sessionDraft, startedAt: toLocalInputValue(new Date()) })}>Now</button>
+              </div>
               <label>Points earned<input type="number" min="0" step="1" value={sessionDraft.points} onChange={(event) => setSessionDraft({ ...sessionDraft, points: event.target.value })} /></label>
+              <label>Difficulty<input type="number" min="1" step="1" value={sessionDraft.difficulty} onChange={(event) => setSessionDraft({ ...sessionDraft, difficulty: event.target.value })} /></label>
+              <div className="session-hero-picker" role="group" aria-label="Hero">
+                <span className="session-hero-picker-label">Hero</span>
+                <button type="button" className={`hero-filter-card session-hero-option${sessionDraft.heroId === '' ? ' is-selected' : ''}`} aria-pressed={sessionDraft.heroId === ''} onClick={() => setSessionDraft({ ...sessionDraft, heroId: '' })}>
+                  <span className="hero-card-name">No hero</span>
+                </button>
+                {heroes.filter((hero) => hero.unlocked).map((hero) => (
+                  <button key={hero.id} type="button" className={`hero-filter-card session-hero-option${sessionDraft.heroId === hero.id ? ' is-selected' : ''}`} aria-pressed={sessionDraft.heroId === hero.id} onClick={() => setSessionDraft({
+                  ...sessionDraft,
+                  heroId: hero.id,
+                  souvenirIds: sessionDraft.souvenirIds.filter((id) => {
+                    const item = souvenirById.get(id)
+                    return item ? souvenirFitsHero(item, hero.id) : false
+                  }),
+                })}>
+                    <span className="hero-card-portrait">
+                      {hero.iconUrl ? <img className="hero-card-icon" src={hero.iconUrl} alt="" loading="lazy" /> : hero.name.slice(0, 1)}
+                    </span>
+                    <span className="hero-card-name">{hero.name}</span>
+                  </button>
+                ))}
+                {heroes.every((hero) => !hero.unlocked) && <small>No unlocked heroes yet.</small>}
+              </div>
+              <div className="session-souvenir-picker" role="group" aria-label="Souvenirs earned">
+                <span className="session-souvenir-picker-label">Souvenirs earned</span>
+                <input
+                  type="search"
+                  className="session-souvenir-search"
+                  placeholder="Search souvenirs..."
+                  value={souvenirSearch}
+                  onChange={(event) => setSouvenirSearch(event.target.value)}
+                />
+                {selectedSouvenirs.length > 0 && (
+                  <div className="session-souvenir-selected">
+                    <strong>Selected ({selectedSouvenirs.length})</strong>
+                    <div className="session-souvenir-chips">
+                      {selectedSouvenirs.map((item) => (
+                        <button key={item.id} type="button" className={`session-souvenir-chip is-${item.completed ? 'collected' : 'needed'}`} title="Remove" onClick={() => toggleSessionSouvenir(item.id)}>
+                          {item.iconUrl && <img className="session-souvenir-icon" src={item.iconUrl} alt="" />}
+                          <span>{item.name} ×</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {souvenirColumns.map((column) => (
+                  <div key={column.title} className={`session-souvenir-column is-${column.tone}`}>
+                    <strong>{column.title} ({column.items.length})</strong>
+                    <div className="session-souvenir-list">
+                      {column.items.map((item) => {
+                        const selected = sessionDraft.souvenirIds.includes(item.id)
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className={`session-souvenir-option${selected ? ' is-selected' : ''}`}
+                            aria-pressed={selected}
+                            onClick={() => toggleSessionSouvenir(item.id)}
+                          >
+                            {item.iconUrl && <img className="session-souvenir-icon" src={item.iconUrl} alt="" loading="lazy" />}
+                            <span>{item.name}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
               <label>Notes<textarea value={sessionDraft.note} onChange={(event) => setSessionDraft({ ...sessionDraft, note: event.target.value })} /></label>
               <strong>Default reward: {sessionDraft.outcome === 'win' ? account?.pointsPerWin ?? 0 : account?.pointsPerLoss ?? 0} points</strong>
-              <button className="button button-gold" type="submit">Log session</button>
+              <div className="inline-form">
+                <button className="button button-gold" type="submit">{editingSessionId ? 'Save changes' : 'Log session'}</button>
+                {editingSessionId && <button type="button" className="button button-muted" onClick={resetSessionDraft}>Cancel edit</button>}
+              </div>
             </form>
           </article>
           <article className="workspace-card">
             <h3>Session history</h3>
-            {sessions.map((session) => (
+            {visibleSessions.map((session) => (
               <div className="history-row" key={session.id}>
-                <strong>{session.outcome}</strong>
-                <span>{session.minutes}m · +{session.points} pts</span>
+                <strong className={`history-outcome is-${session.outcome}`}>{session.outcome === 'win' ? 'WIN' : 'LOSS'}</strong>
+                <span>{formatDuration(session.minutes)} · +{session.points} pts · Difficulty {session.difficulty}</span>
+                <span className="history-details">
+                  {(() => {
+                    const hero = heroes.find((entry) => entry.id === session.heroId)
+                    return (
+                      <span className="history-chip">
+                        {hero?.iconUrl && <img className="history-icon" src={hero.iconUrl} alt="" />}
+                        {session.heroName || 'No hero'}
+                      </span>
+                    )
+                  })()}
+                  {session.souvenirIds.length ? session.souvenirIds.map((id) => {
+                    const item = souvenirById.get(id)
+                    return (
+                      <span key={id} className="history-chip">
+                        {item?.iconUrl && <img className="history-icon" src={item.iconUrl} alt="" />}
+                        {item?.name ?? id}
+                      </span>
+                    )
+                  }) : <span className="history-chip">No souvenirs</span>}
+                </span>
                 <small>{formatDate(session.createdAt)} · {session.note}</small>
-                <button type="button" className="button button-muted" onClick={() => void removeSession(session)}>
+                <button type="button" className="button button-muted" onClick={() => startEditSession(session)}>
+                  Edit session
+                </button>
+                <button type="button" className="button button-danger" onClick={() => void removeSession(session)}>
                   Remove session
                 </button>
               </div>
             ))}
+            {sessionPageCount > 1 && (
+              <div className="inline-form">
+                <button type="button" className="button button-muted" disabled={currentSessionPage <= 1} onClick={() => setSessionPage(currentSessionPage - 1)}>
+                  Previous
+                </button>
+                <span>Page {currentSessionPage} of {sessionPageCount}</span>
+                <button type="button" className="button button-muted" disabled={currentSessionPage >= sessionPageCount} onClick={() => setSessionPage(currentSessionPage + 1)}>
+                  Next
+                </button>
+              </div>
+            )}
             <div className="derived-rewards">
               <strong>Derived averages</strong>
               <span>{derivedRewards.win} points/win · {derivedRewards.loss} points/loss · {derivedRewards.minutes} minutes/game</span>

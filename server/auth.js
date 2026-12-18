@@ -45,7 +45,7 @@ async function fetchGoogleProfile(fetchImpl, google, { code, verifier }) {
   return { sub: info.sub, email: info.email, name: info.name || info.email, picture: info.picture || '' }
 }
 
-export function createAuth({ store, userDatabases, google = null, fetchImpl = fetch }) {
+export function createAuth({ store, database, google = null, fetchImpl = fetch }) {
   const secureCookies = google ? new URL(google.redirectUri).protocol === 'https:' : false
   const router = express.Router()
 
@@ -102,7 +102,7 @@ export function createAuth({ store, userDatabases, google = null, fetchImpl = fe
     const user = token ? store.findSession(token) : null
     if (!user) return response.status(401).json({ error: 'Sign in with Google to continue.' })
     request.user = user
-    request.db = userDatabases.open(user.id)
+    request.db = database.forUser(user.id)
     next()
   }
 

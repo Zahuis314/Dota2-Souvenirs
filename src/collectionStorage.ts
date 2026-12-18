@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react'
+import type { MouseEvent } from 'react'
+import { isGuestSession } from './guest/guestMode'
 
 export function usePersistentState<T>(key: string, initialValue: T) {
   const [value, setValue] = useState<T>(() => {
@@ -59,11 +61,43 @@ export function csvCell(value: unknown) {
   return `"${text.replaceAll('"', '""')}"`
 }
 
+// Guest sessions run /api requests in the browser. The guest engine is loaded
+// only when needed, so signed-in users never download it.
+export async function apiFetch(path: string, options?: RequestInit): Promise<Response> {
+  if (!isGuestSession()) return fetch(path, options)
+  const { guestFetch } = await import('./guest/guestApi')
+  return guestFetch(path, options)
+}
+
+// Downloads an export from /api. Used for guest sessions, where a plain link
+// cannot reach the in-browser engine.
+export async function downloadApi(path: string) {
+  const response = await apiFetch(path)
+  if (!response.ok) throw new Error(`Export failed with HTTP ${response.status}.`)
+  const disposition = response.headers.get('Content-Disposition') ?? ''
+  const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'export'
+  const url = URL.createObjectURL(await response.blob())
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
+
+// Export links need a click handler so guest sessions can build the file in the browser.
+export function exportLinkClick(event: MouseEvent<HTMLAnchorElement>, path: string) {
+  if (!isGuestSession()) return
+  event.preventDefault()
+  downloadApi(path).catch((error: unknown) => {
+    window.alert(error instanceof Error ? error.message : 'The export could not be created.')
+  })
+}
+
 export async function apiRequest<T>(
   path: string,
   options?: RequestInit,
 ): Promise<T> {
-  const response = await fetch(path, options)
+  const response = await apiFetch(path, options)
   let body: unknown
   try {
     body = await response.json()

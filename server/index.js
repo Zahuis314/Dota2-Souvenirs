@@ -4,12 +4,14 @@ import { fileURLToPath } from 'node:url'
 import express from 'express'
 import { createApi } from './app.js'
 import { createAuth } from './auth.js'
-import { createUserDatabases, createUserStore } from './users.js'
+import { loadDataDirectory } from './data-loader.js'
+import { createDatabase } from './sqlite-node.js'
+import { createUserStore } from './users.js'
 
 const serverDirectory = path.dirname(fileURLToPath(import.meta.url))
 const projectDirectory = path.resolve(serverDirectory, '..')
 const dataDirectory = path.join(projectDirectory, 'data')
-const legacyDatabasePath = process.env.DATABASE_PATH || path.join(dataDirectory, 'souvenirs.sqlite')
+const databasePath = process.env.APP_DATABASE_PATH || path.join(dataDirectory, 'app.sqlite')
 const port = Number(process.env.PORT || 3001)
 
 const google = process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET
@@ -20,14 +22,13 @@ const google = process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET
   }
   : null
 
-const userStore = createUserStore(process.env.USERS_DATABASE_PATH || path.join(dataDirectory, 'users.sqlite'))
-const userDatabases = createUserDatabases({
-  directory: path.join(dataDirectory, 'users'),
-  dataDirectory: path.join(dataDirectory, 'v2'),
-  legacyDatabasePath,
-  store: userStore,
-})
-const auth = createAuth({ store: userStore, userDatabases, google })
+// One database holds the catalog, user accounts, sessions, and every user's data.
+const database = createDatabase(databasePath)
+if (database.raw.prepare('SELECT COUNT(*) AS count FROM souvenirs').get().count === 0) {
+  loadDataDirectory(path.join(dataDirectory, 'v2'), database)
+}
+const userStore = createUserStore(database.raw)
+const auth = createAuth({ store: userStore, database, google })
 const app = createApi({ auth })
 const buildDirectory = path.join(projectDirectory, 'dist')
 
@@ -46,8 +47,7 @@ const server = app.listen(port, () => {
 
 function shutdown() {
   server.close(() => {
-    userDatabases.close()
-    userStore.close()
+    database.close()
     process.exit(0)
   })
 }

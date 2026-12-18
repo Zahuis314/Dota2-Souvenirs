@@ -118,17 +118,33 @@ function normalizeGoal(value) {
   }
 }
 
+function durationMinutes(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1440) {
+    throw new Error('durationMinutes must be between 0 and 1440 minutes.')
+  }
+  return Math.round(value * 60) / 60
+}
+
 function normalizeSession(value) {
   assertObject(value, 'session')
   return {
     id: identifier(value.id, 'session id'),
     startedAt: nullableDate(value.startedAt, 'startedAt') ?? isoNow(),
-    durationMinutes: integer(value.durationMinutes, 'durationMinutes', 0, 1440),
+    durationMinutes: durationMinutes(value.durationMinutes),
     pointsEarned: integer(value.pointsEarned, 'pointsEarned', 0, 1000000),
+    difficulty: integer(value.difficulty ?? 1, 'difficulty', 1),
     heroId: text(value.heroId ?? '', 'heroId', 120),
     result: text(value.result ?? '', 'result', 80),
     notes: text(value.notes ?? '', 'notes', 4000),
+    souvenirIds: souvenirIdList(value.souvenirIds),
   }
+}
+
+function souvenirIdList(value) {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) throw new Error('souvenirIds must be a list.')
+  if (value.length > 500) throw new Error('Too many souvenirs for one session.')
+  return [...new Set(value.map((id) => identifier(id, 'souvenir id')))]
 }
 
 function normalizeSnapshot(value) {
@@ -217,16 +233,54 @@ function normalizeBackup(value) {
 
 export function initializeFeatureSchema(db) {
   db.exec(`
-    CREATE TABLE IF NOT EXISTS schema_migrations (
-      version INTEGER PRIMARY KEY,
-      applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-    );
-    INSERT OR IGNORE INTO schema_migrations (version) VALUES (1);
     CREATE TABLE IF NOT EXISTS profiles (
       id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       name TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
       updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+    CREATE INDEX IF NOT EXISTS profiles_by_user ON profiles(user_id, name);
+    CREATE TABLE IF NOT EXISTS user_state (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      active_profile_id TEXT REFERENCES profiles(id) ON DELETE SET NULL
+    );
+    CREATE TABLE IF NOT EXISTS profile_accounts (
+      profile_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+      level INTEGER NOT NULL CHECK (level BETWEEN 0 AND 80),
+      points INTEGER NOT NULL CHECK (points >= 0),
+      next_upgrade_cost INTEGER,
+      points_per_win INTEGER NOT NULL DEFAULT 0 CHECK (points_per_win >= 0),
+      points_per_loss INTEGER NOT NULL DEFAULT 0 CHECK (points_per_loss >= 0),
+      average_match_minutes REAL NOT NULL DEFAULT 40 CHECK (average_match_minutes > 0)
+    );
+    CREATE TABLE IF NOT EXISTS account_point_transactions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+      action_type TEXT NOT NULL,
+      points_delta INTEGER NOT NULL,
+      balance_after INTEGER NOT NULL,
+      description TEXT NOT NULL,
+      effect_type TEXT NOT NULL,
+      effect_id TEXT NOT NULL DEFAULT '',
+      effect_before TEXT NOT NULL,
+      effect_after TEXT NOT NULL,
+      reversed INTEGER NOT NULL DEFAULT 0 CHECK (reversed IN (0, 1)),
+      reversible INTEGER NOT NULL DEFAULT 1 CHECK (reversible IN (0, 1)),
+      reversal_of_id INTEGER REFERENCES account_point_transactions(id)
+    );
+    CREATE INDEX IF NOT EXISTS account_point_transactions_profile
+      ON account_point_transactions(profile_id, created_at DESC, id DESC);
+    CREATE TABLE IF NOT EXISTS souvenir_preferences (
+      profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+      souvenir_id TEXT NOT NULL REFERENCES souvenirs(id) ON DELETE CASCADE,
+      wishlist INTEGER NOT NULL DEFAULT 0 CHECK (wishlist IN (0, 1)),
+      priority INTEGER NOT NULL DEFAULT 0 CHECK (priority BETWEEN 0 AND 5),
+      notes TEXT NOT NULL DEFAULT '',
+      group_name TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+      PRIMARY KEY (profile_id, souvenir_id)
     );
     CREATE TABLE IF NOT EXISTS hero_preferences (
       profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -246,36 +300,6 @@ export function initializeFeatureSchema(db) {
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
     );
     CREATE INDEX IF NOT EXISTS point_rule_profiles_profile ON point_rule_profiles(profile_id, name);
-    INSERT OR IGNORE INTO profiles (id, name) VALUES ('default', 'Default profile');
-    CREATE TABLE IF NOT EXISTS app_state (
-      id INTEGER PRIMARY KEY CHECK (id = 1),
-      active_profile_id TEXT REFERENCES profiles(id) ON DELETE SET NULL
-    );
-    INSERT OR IGNORE INTO app_state (id, active_profile_id) VALUES (1, 'default');
-    CREATE TABLE IF NOT EXISTS profile_accounts (
-      profile_id TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
-      level INTEGER NOT NULL CHECK (level BETWEEN 0 AND 80),
-      points INTEGER NOT NULL CHECK (points >= 0),
-      next_upgrade_cost INTEGER,
-      points_per_win INTEGER NOT NULL DEFAULT 0 CHECK (points_per_win >= 0),
-      points_per_loss INTEGER NOT NULL DEFAULT 0 CHECK (points_per_loss >= 0),
-      average_match_minutes REAL NOT NULL DEFAULT 40 CHECK (average_match_minutes > 0)
-    );
-    INSERT OR IGNORE INTO profile_accounts (
-      profile_id, level, points, next_upgrade_cost, points_per_win, points_per_loss, average_match_minutes
-    )
-    SELECT 'default', level, points, next_upgrade_cost, points_per_win, points_per_loss, average_match_minutes
-    FROM account_state WHERE id = 1;
-    CREATE TABLE IF NOT EXISTS souvenir_preferences (
-      profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
-      souvenir_id TEXT NOT NULL REFERENCES souvenirs(id) ON DELETE CASCADE,
-      wishlist INTEGER NOT NULL DEFAULT 0 CHECK (wishlist IN (0, 1)),
-      priority INTEGER NOT NULL DEFAULT 0 CHECK (priority BETWEEN 0 AND 5),
-      notes TEXT NOT NULL DEFAULT '',
-      group_name TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-      PRIMARY KEY (profile_id, souvenir_id)
-    );
     CREATE TABLE IF NOT EXISTS collection_goals (
       id TEXT PRIMARY KEY,
       profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -293,12 +317,18 @@ export function initializeFeatureSchema(db) {
       started_at TEXT NOT NULL,
       duration_minutes INTEGER NOT NULL CHECK (duration_minutes >= 0),
       points_earned INTEGER NOT NULL CHECK (points_earned >= 0),
+      difficulty INTEGER NOT NULL DEFAULT 1 CHECK (difficulty >= 1),
       hero_id TEXT NOT NULL DEFAULT '',
       result TEXT NOT NULL DEFAULT '',
       notes TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
     );
     CREATE INDEX IF NOT EXISTS game_sessions_profile ON game_sessions(profile_id, started_at DESC);
+    CREATE TABLE IF NOT EXISTS game_session_souvenirs (
+      session_id TEXT NOT NULL REFERENCES game_sessions(id) ON DELETE CASCADE,
+      souvenir_id TEXT NOT NULL REFERENCES souvenirs(id) ON DELETE CASCADE,
+      PRIMARY KEY (session_id, souvenir_id)
+    );
     CREATE TABLE IF NOT EXISTS account_snapshots (
       id TEXT PRIMARY KEY,
       profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -333,15 +363,23 @@ export function initializeFeatureSchema(db) {
     );
     CREATE INDEX IF NOT EXISTS activity_history_profile ON activity_history(profile_id, id DESC);
   `)
-  const preferenceColumns = new Set(db.pragma('table_info(souvenir_preferences)').map((column) => column.name))
-  if (!preferenceColumns.has('group_name')) {
-    db.exec("ALTER TABLE souvenir_preferences ADD COLUMN group_name TEXT NOT NULL DEFAULT ''")
+  // Databases created before match difficulty existed need the column added in place.
+  if (!db.prepare('PRAGMA table_info(game_sessions)').all().some((column) => column.name === 'difficulty')) {
+    db.exec('ALTER TABLE game_sessions ADD COLUMN difficulty INTEGER NOT NULL DEFAULT 1 CHECK (difficulty >= 1)')
   }
 }
 
-export function createFeatureDatabase(db) {
-  const profileById = db.prepare('SELECT id, name FROM profiles WHERE id = ?')
-  const activeProfile = db.prepare('SELECT active_profile_id AS activeProfileId FROM app_state WHERE id = 1')
+export function createFeatureDatabase(db, userId) {
+  const OWNED = 'profile_id IN (SELECT id FROM profiles WHERE user_id = ?)'
+  const profileStatement = db.prepare('SELECT id, name FROM profiles WHERE id = ? AND user_id = ?')
+  const profileById = { get: (id) => profileStatement.get(id, userId) }
+  const activeStatement = db.prepare('SELECT active_profile_id AS activeProfileId FROM user_state WHERE user_id = ?')
+  const activeProfile = { get: () => activeStatement.get(userId) }
+  const setActiveStatement = db.prepare(`
+    INSERT INTO user_state (user_id, active_profile_id) VALUES (?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET active_profile_id = excluded.active_profile_id
+  `)
+  const setActiveId = (profileId) => setActiveStatement.run(userId, profileId)
   const insertHistory = db.prepare(`
     INSERT INTO activity_history (profile_id, action, entity_type, entity_id, details)
     VALUES (?, ?, ?, ?, ?)
@@ -363,14 +401,15 @@ export function createFeatureDatabase(db) {
   }
 
   function listProfiles() {
-    return db.prepare('SELECT id, name FROM profiles ORDER BY name COLLATE NOCASE, id')
-      .all().map(readProfile)
+    return db.prepare('SELECT id, name FROM profiles WHERE user_id = ? ORDER BY name COLLATE NOCASE, id')
+      .all(userId).map(readProfile)
   }
 
   function createProfile(value) {
     const profile = normalizeProfile(value)
     return db.transaction(() => {
-      const inserted = db.prepare('INSERT INTO profiles (id, name) VALUES (?, ?)').run(profile.id, profile.name)
+      const inserted = db.prepare('INSERT OR IGNORE INTO profiles (id, user_id, name) VALUES (?, ?, ?)')
+        .run(profile.id, userId, profile.name)
       if (inserted.changes === 0) throw new Error('Profile already exists.')
       db.prepare(`
         INSERT INTO profile_accounts (
@@ -378,11 +417,13 @@ export function createFeatureDatabase(db) {
         )
         SELECT ?, level, points, next_upgrade_cost, points_per_win, points_per_loss, average_match_minutes
         FROM profile_accounts
-        WHERE profile_id = (SELECT active_profile_id FROM app_state WHERE id = 1)
+        WHERE profile_id = (SELECT active_profile_id FROM user_state WHERE user_id = ?)
+      `).run(profile.id, userId)
+      db.prepare(`
+        INSERT OR IGNORE INTO profile_accounts (profile_id, level, points, next_upgrade_cost, average_match_minutes)
+        VALUES (?, 34, 1, 88, 40)
       `).run(profile.id)
-      if (!activeProfile.get()?.activeProfileId) {
-        db.prepare('UPDATE app_state SET active_profile_id = ? WHERE id = 1').run(profile.id)
-      }
+      if (!activeProfile.get()?.activeProfileId) setActiveId(profile.id)
       audit(profile.id, 'created', 'profile', profile.id, { name: profile.name })
       return readProfile(profileById.get(profile.id))
     })()
@@ -393,8 +434,8 @@ export function createFeatureDatabase(db) {
     const profile = normalizeProfile({ ...value, id: profileId })
     return db.transaction(() => {
       if (!profileById.get(profileId)) throw new Error('Profile not found.')
-      db.prepare('UPDATE profiles SET name = ?, updated_at = ? WHERE id = ?')
-        .run(profile.name, isoNow(), profileId)
+      db.prepare('UPDATE profiles SET name = ?, updated_at = ? WHERE id = ? AND user_id = ?')
+        .run(profile.name, isoNow(), profileId, userId)
       audit(profileId, 'updated', 'profile', profileId, { name: profile.name })
       return readProfile(profileById.get(profileId))
     })()
@@ -405,10 +446,11 @@ export function createFeatureDatabase(db) {
     return db.transaction(() => {
       if (!profileById.get(profileId)) throw new Error('Profile not found.')
       const active = activeProfile.get()?.activeProfileId === profileId
-      db.prepare('DELETE FROM profiles WHERE id = ?').run(profileId)
+      db.prepare('DELETE FROM profiles WHERE id = ? AND user_id = ?').run(profileId, userId)
       if (active) {
-        const replacement = db.prepare('SELECT id FROM profiles ORDER BY name COLLATE NOCASE, id LIMIT 1').get()
-        db.prepare('UPDATE app_state SET active_profile_id = ? WHERE id = 1').run(replacement?.id ?? null)
+        const replacement = db.prepare('SELECT id FROM profiles WHERE user_id = ? ORDER BY name COLLATE NOCASE, id LIMIT 1')
+          .get(userId)
+        setActiveId(replacement?.id ?? null)
       }
       return { deleted: profileId }
     })()
@@ -417,7 +459,7 @@ export function createFeatureDatabase(db) {
   function setActiveProfile(id) {
     const profileId = identifier(id, 'profile id')
     if (!profileById.get(profileId)) throw new Error('Profile not found.')
-    db.prepare('UPDATE app_state SET active_profile_id = ? WHERE id = 1').run(profileId)
+    setActiveId(profileId)
     audit(profileId, 'activated', 'profile', profileId)
     return readProfile(profileById.get(profileId))
   }
@@ -513,11 +555,47 @@ export function createFeatureDatabase(db) {
 
   function listSessions(profileId) {
     const id = resolveProfile(profileId)
-    return db.prepare(`
-      SELECT id, started_at AS startedAt, duration_minutes AS durationMinutes,
-        points_earned AS pointsEarned, hero_id AS heroId, result, notes
-      FROM game_sessions WHERE profile_id = ? ORDER BY started_at DESC, id DESC
+    const sessions = db.prepare(`
+      SELECT s.id, s.started_at AS startedAt, s.duration_minutes AS durationMinutes,
+        s.points_earned AS pointsEarned, s.difficulty, s.hero_id AS heroId, h.name AS heroName, s.result, s.notes
+      FROM game_sessions s LEFT JOIN heroes h ON h.id = s.hero_id
+      WHERE s.profile_id = ? ORDER BY s.started_at DESC, s.id DESC
     `).all(id)
+    const souvenirs = db.prepare(`
+      SELECT l.session_id AS sessionId, l.souvenir_id AS souvenirId, v.name AS souvenirName
+      FROM game_session_souvenirs l JOIN game_sessions s ON s.id = l.session_id
+        LEFT JOIN souvenirs v ON v.id = l.souvenir_id
+      WHERE s.profile_id = ? ORDER BY v.name, l.souvenir_id
+    `).all(id)
+    const bySession = new Map()
+    for (const row of souvenirs) {
+      const list = bySession.get(row.sessionId) ?? []
+      list.push({ id: row.souvenirId, name: row.souvenirName ?? row.souvenirId })
+      bySession.set(row.sessionId, list)
+    }
+    return sessions.map((session) => ({ ...session, souvenirs: bySession.get(session.id) ?? [] }))
+  }
+
+  // Souvenirs attached to a session are collected by the user; existing collection dates are kept.
+  function markSessionSouvenirsCompleted(souvenirIds) {
+    const markCompleted = db.prepare(`
+      INSERT INTO user_souvenirs (user_id, souvenir_id, completed, collected_at, updated_at)
+      VALUES (?, ?, 1, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(user_id, souvenir_id) DO UPDATE SET
+        completed = 1,
+        collected_at = COALESCE(user_souvenirs.collected_at, excluded.collected_at),
+        updated_at = CURRENT_TIMESTAMP
+    `)
+    for (const souvenirId of souvenirIds) markCompleted.run(userId, souvenirId, isoNow())
+  }
+
+  // A won session at difficulty 5 or more completes its hero for this user.
+  function markSessionHeroCompleted(session) {
+    if (!session.heroId || session.result !== 'win' || session.difficulty < 5) return
+    db.prepare(`
+      INSERT INTO user_heroes (user_id, hero_id, completed) VALUES (?, ?, 1)
+      ON CONFLICT(user_id, hero_id) DO UPDATE SET completed = 1
+    `).run(userId, session.heroId)
   }
 
   function saveSession(value, profileId) {
@@ -526,35 +604,44 @@ export function createFeatureDatabase(db) {
     if (session.heroId && !db.prepare('SELECT 1 FROM heroes WHERE id = ?').get(session.heroId)) {
       throw new Error('Hero not found.')
     }
-    db.prepare(`
-      INSERT INTO game_sessions (id, profile_id, started_at, duration_minutes, points_earned, hero_id, result, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(session.id, id, session.startedAt, session.durationMinutes, session.pointsEarned,
-      session.heroId, session.result, session.notes)
-    if (session.pointsEarned > 0) {
-      const account = db.prepare(`
-        SELECT level, points, next_upgrade_cost AS nextUpgradeCost
-        FROM profile_accounts WHERE profile_id = ?
-      `).get(id)
-      const points = account.points + session.pointsEarned
-      db.prepare('UPDATE profile_accounts SET points = ? WHERE profile_id = ?').run(points, id)
-      db.prepare(`
-        INSERT INTO account_point_transactions (
-          profile_id, action_type, points_delta, balance_after, description, effect_type,
-          effect_before, effect_after, reversible
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
-      `).run(
-        id,
-        'points_added',
-        session.pointsEarned,
-        points,
-        `Game session: ${session.result || 'completed'}`,
-        'points',
-        JSON.stringify({ points: account.points }),
-        JSON.stringify({ points }),
-      )
+    for (const souvenirId of session.souvenirIds) {
+      if (!db.prepare('SELECT 1 FROM souvenirs WHERE id = ?').get(souvenirId)) throw new Error('Souvenir not found.')
     }
-    audit(id, 'created', 'game_session', session.id, session)
+    db.transaction(() => {
+      db.prepare(`
+        INSERT INTO game_sessions (id, profile_id, started_at, duration_minutes, points_earned, difficulty, hero_id, result, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(session.id, id, session.startedAt, session.durationMinutes, session.pointsEarned, session.difficulty,
+        session.heroId, session.result, session.notes)
+      const linkSouvenir = db.prepare('INSERT INTO game_session_souvenirs (session_id, souvenir_id) VALUES (?, ?)')
+      for (const souvenirId of session.souvenirIds) linkSouvenir.run(session.id, souvenirId)
+      markSessionSouvenirsCompleted(session.souvenirIds)
+      markSessionHeroCompleted(session)
+      if (session.pointsEarned > 0) {
+        const account = db.prepare(`
+          SELECT level, points, next_upgrade_cost AS nextUpgradeCost
+          FROM profile_accounts WHERE profile_id = ?
+        `).get(id)
+        const points = account.points + session.pointsEarned
+        db.prepare('UPDATE profile_accounts SET points = ? WHERE profile_id = ?').run(points, id)
+        db.prepare(`
+          INSERT INTO account_point_transactions (
+            profile_id, action_type, points_delta, balance_after, description, effect_type,
+            effect_before, effect_after, reversible
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+        `).run(
+          id,
+          'points_added',
+          session.pointsEarned,
+          points,
+          `Game session: ${session.result || 'completed'}`,
+          'points',
+          JSON.stringify({ points: account.points }),
+          JSON.stringify({ points }),
+        )
+      }
+      audit(id, 'created', 'game_session', session.id, session)
+    })()
     return { ...session, profileId: id }
   }
 
@@ -592,6 +679,60 @@ export function createFeatureDatabase(db) {
       }
       audit(id, 'deleted', 'game_session', sessionId)
       return { deleted: sessionId, pointsRemoved: session.pointsEarned, balanceAfter: points }
+    })()
+  }
+
+  function updateSession(sessionId, value, profileId) {
+    const id = resolveProfile(profileId)
+    const session = normalizeSession({ ...value, id: sessionId })
+    if (session.heroId && !db.prepare('SELECT 1 FROM heroes WHERE id = ?').get(session.heroId)) {
+      throw new Error('Hero not found.')
+    }
+    for (const souvenirId of session.souvenirIds) {
+      if (!db.prepare('SELECT 1 FROM souvenirs WHERE id = ?').get(souvenirId)) throw new Error('Souvenir not found.')
+    }
+    return db.transaction(() => {
+      const existing = db.prepare(`
+        SELECT points_earned AS pointsEarned, result
+        FROM game_sessions WHERE id = ? AND profile_id = ?
+      `).get(sessionId, id)
+      if (!existing) throw new Error('Game session not found.')
+      const account = db.prepare('SELECT points FROM profile_accounts WHERE profile_id = ?').get(id)
+      const delta = session.pointsEarned - existing.pointsEarned
+      if (account.points + delta < 0) {
+        throw new Error('Cannot change this session because the points it granted have already been spent.')
+      }
+      const points = account.points + delta
+      db.prepare(`
+        UPDATE game_sessions SET started_at = ?, duration_minutes = ?, points_earned = ?, difficulty = ?, hero_id = ?, result = ?, notes = ?
+        WHERE id = ? AND profile_id = ?
+      `).run(session.startedAt, session.durationMinutes, session.pointsEarned, session.difficulty, session.heroId,
+        session.result, session.notes, sessionId, id)
+      db.prepare('DELETE FROM game_session_souvenirs WHERE session_id = ?').run(sessionId)
+      const linkSouvenir = db.prepare('INSERT INTO game_session_souvenirs (session_id, souvenir_id) VALUES (?, ?)')
+      for (const souvenirId of session.souvenirIds) linkSouvenir.run(sessionId, souvenirId)
+      markSessionSouvenirsCompleted(session.souvenirIds)
+      markSessionHeroCompleted(session)
+      if (delta !== 0) {
+        db.prepare('UPDATE profile_accounts SET points = ? WHERE profile_id = ?').run(points, id)
+        db.prepare(`
+          INSERT INTO account_point_transactions (
+            profile_id, action_type, points_delta, balance_after, description, effect_type,
+            effect_before, effect_after, reversible
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
+        `).run(
+          id,
+          'session_updated',
+          delta,
+          points,
+          `Edited game session: ${session.result || 'completed'}`,
+          'points',
+          JSON.stringify({ points: account.points }),
+          JSON.stringify({ points }),
+        )
+      }
+      audit(id, 'updated', 'game_session', sessionId, session)
+      return { ...session, id: sessionId, profileId: id, pointsChange: delta, balanceAfter: points }
     })()
   }
 
@@ -689,11 +830,11 @@ export function createFeatureDatabase(db) {
   }
 
   function listHistory(profileId) {
-    const where = profileId ? 'WHERE profile_id = ?' : ''
-    const args = profileId ? [resolveProfile(profileId)] : []
+    const scope = profileId ? 'profile_id = ?' : OWNED
+    const args = profileId ? [resolveProfile(profileId)] : [userId]
     return db.prepare(`
       SELECT id, profile_id AS profileId, action, entity_type AS entityType, entity_id AS entityId,
-        details, created_at AS createdAt FROM activity_history ${where} ORDER BY id DESC LIMIT 1000
+        details, created_at AS createdAt FROM activity_history WHERE ${scope} ORDER BY id DESC LIMIT 1000
     `).all(...args).map((row) => ({ ...row, details: parseJson(row.details, 'activity details') }))
   }
 
@@ -704,41 +845,45 @@ export function createFeatureDatabase(db) {
       souvenirPreferences: db.prepare(`
         SELECT profile_id AS profileId, souvenir_id AS souvenirId, wishlist, priority, notes,
           group_name AS groupName
-        FROM souvenir_preferences ORDER BY profile_id, souvenir_id
-      `).all().map((row) => ({ ...row, wishlist: Boolean(row.wishlist), group: row.groupName })),
+        FROM souvenir_preferences WHERE ${OWNED} ORDER BY profile_id, souvenir_id
+      `).all(userId).map((row) => ({ ...row, wishlist: Boolean(row.wishlist), group: row.groupName })),
       heroPreferences: db.prepare(`
         SELECT profile_id AS profileId, hero_id AS heroId, group_name AS groupName, notes
-        FROM hero_preferences ORDER BY profile_id, hero_id
-      `).all().map(({ groupName, ...row }) => ({ ...row, group: groupName })),
+        FROM hero_preferences WHERE ${OWNED} ORDER BY profile_id, hero_id
+      `).all(userId).map(({ groupName, ...row }) => ({ ...row, group: groupName })),
       collectionGoals: db.prepare(`
         SELECT id, profile_id AS profileId, name, target_count AS targetCount, category, deadline, active
-        FROM collection_goals ORDER BY id
-      `).all().map((row) => ({ ...row, active: Boolean(row.active) })),
+        FROM collection_goals WHERE ${OWNED} ORDER BY id
+      `).all(userId).map((row) => ({ ...row, active: Boolean(row.active) })),
       gameSessions: db.prepare(`
         SELECT id, profile_id AS profileId, started_at AS startedAt, duration_minutes AS durationMinutes,
           points_earned AS pointsEarned, hero_id AS heroId, result, notes
-        FROM game_sessions ORDER BY id
-      `).all(),
+        FROM game_sessions WHERE ${OWNED} ORDER BY id
+      `).all(userId).map((row) => ({
+        ...row,
+        souvenirIds: db.prepare('SELECT souvenir_id FROM game_session_souvenirs WHERE session_id = ? ORDER BY souvenir_id')
+          .pluck().all(row.id),
+      })),
       filterPresets: db.prepare(`
-        SELECT id, profile_id AS profileId, name, filters FROM filter_presets ORDER BY id
-      `).all().map((row) => ({ ...row, filters: parseJson(row.filters, 'preset filters') })),
+        SELECT id, profile_id AS profileId, name, filters FROM filter_presets WHERE ${OWNED} ORDER BY id
+      `).all(userId).map((row) => ({ ...row, filters: parseJson(row.filters, 'preset filters') })),
       uiPreferences: db.prepare(`
-        SELECT profile_id AS profileId, preferences FROM ui_preferences ORDER BY profile_id
-      `).all().map((row) => ({ ...row, preferences: parseJson(row.preferences, 'UI preferences') })),
+        SELECT profile_id AS profileId, preferences FROM ui_preferences WHERE ${OWNED} ORDER BY profile_id
+      `).all(userId).map((row) => ({ ...row, preferences: parseJson(row.preferences, 'UI preferences') })),
       pointRuleProfiles: db.prepare(`
         SELECT id, profile_id AS profileId, name, points_per_win AS pointsPerWin,
           points_per_loss AS pointsPerLoss, average_match_minutes AS averageMatchMinutes
-        FROM point_rule_profiles ORDER BY id
-      `).all(),
+        FROM point_rule_profiles WHERE ${OWNED} ORDER BY id
+      `).all(userId),
       activityHistory: db.prepare(`
         SELECT id, profile_id AS profileId, action, entity_type AS entityType, entity_id AS entityId,
-          details, created_at AS createdAt FROM activity_history ORDER BY id
-      `).all().map((row) => ({ ...row, details: parseJson(row.details, 'activity details') })),
+          details, created_at AS createdAt FROM activity_history WHERE ${OWNED} ORDER BY id
+      `).all(userId).map((row) => ({ ...row, details: parseJson(row.details, 'activity details') })),
     }
     const snapshots = db.prepare(`
       SELECT id, profile_id AS profileId, captured_at AS capturedAt, level, points,
-        next_upgrade_cost AS nextUpgradeCost, metadata FROM account_snapshots ORDER BY id
-    `).all().map((row) => ({ ...row, metadata: parseJson(row.metadata, 'snapshot metadata') }))
+        next_upgrade_cost AS nextUpgradeCost, metadata FROM account_snapshots WHERE ${OWNED} ORDER BY id
+    `).all(userId).map((row) => ({ ...row, metadata: parseJson(row.metadata, 'snapshot metadata') }))
     selected.accountSnapshots = snapshots
     return {
       version: 1,
@@ -747,22 +892,28 @@ export function createFeatureDatabase(db) {
         SELECT level, points, next_upgrade_cost AS nextUpgradeCost, points_per_win AS pointsPerWin,
           points_per_loss AS pointsPerLoss, average_match_minutes AS averageMatchMinutes
         FROM profile_accounts
-        WHERE profile_id = (SELECT active_profile_id FROM app_state WHERE id = 1)
-      `).get(),
+        WHERE profile_id = (SELECT active_profile_id FROM user_state WHERE user_id = ?)
+      `).get(userId),
       souvenirs: db.prepare(`
-        SELECT id, name, category, description, completed, collected_at AS collectedAt, source_data AS sourceData
-        FROM souvenirs ORDER BY id
-      `).all().map((row) => ({ ...row, completed: Boolean(row.completed), sourceData: parseJson(row.sourceData, 'source data') })),
+        SELECT s.id, s.name, s.category, s.description, COALESCE(us.completed, 0) AS completed,
+          us.collected_at AS collectedAt, s.source_data AS sourceData
+        FROM souvenirs s
+        LEFT JOIN user_souvenirs us ON us.souvenir_id = s.id AND us.user_id = ?
+        ORDER BY s.id
+      `).all(userId).map((row) => ({ ...row, completed: Boolean(row.completed), sourceData: parseJson(row.sourceData, 'source data') })),
       heroes: db.prepare(`
-        SELECT id, name, tier, icon_url AS iconUrl, unlocked FROM heroes ORDER BY id
-      `).all().map((row) => ({ ...row, unlocked: Boolean(row.unlocked) })),
+        SELECT h.id, h.name, h.tier, h.icon_url AS iconUrl, COALESCE(uh.unlocked, 0) AS unlocked, COALESCE(uh.completed, 0) AS completed
+        FROM heroes h
+        LEFT JOIN user_heroes uh ON uh.hero_id = h.id AND uh.user_id = ?
+        ORDER BY h.id
+      `).all(userId).map((row) => ({ ...row, unlocked: Boolean(row.unlocked), completed: Boolean(row.completed) })),
       souvenirHeroes: db.prepare('SELECT souvenir_id AS souvenirId, hero_id AS heroId, role FROM souvenir_heroes ORDER BY souvenir_id, hero_id, role').all(),
       pointTransactions: db.prepare(`
         SELECT id, profile_id AS profileId, created_at AS createdAt, action_type AS actionType, points_delta AS pointsDelta,
           balance_after AS balanceAfter, description, effect_type AS effectType, effect_id AS effectId,
           effect_before AS effectBefore, effect_after AS effectAfter, reversed, reversible, reversal_of_id AS reversalOfId
-        FROM account_point_transactions ORDER BY id
-      `).all().map((row) => ({
+        FROM account_point_transactions WHERE ${OWNED} ORDER BY id
+      `).all(userId).map((row) => ({
         ...row,
         reversed: Boolean(row.reversed),
         reversible: Boolean(row.reversible),
@@ -773,67 +924,79 @@ export function createFeatureDatabase(db) {
         SELECT profile_id AS profileId, level, points, next_upgrade_cost AS nextUpgradeCost,
           points_per_win AS pointsPerWin, points_per_loss AS pointsPerLoss,
           average_match_minutes AS averageMatchMinutes
-        FROM profile_accounts ORDER BY profile_id
-      `).all(),
+        FROM profile_accounts WHERE ${OWNED} ORDER BY profile_id
+      `).all(userId),
       ...selected,
     }
   }
 
+  // Restores only this user's data. Shared catalog rows are added when missing and never removed.
   function restore(value) {
     const source = normalizeBackup(value)
     if (source.account && (typeof source.account !== 'object' || Array.isArray(source.account))) {
       throw new Error('backup.account must be an object.')
     }
     return db.transaction(() => {
-      db.exec(`
-        DELETE FROM activity_history;
-        DELETE FROM ui_preferences;
-        DELETE FROM point_rule_profiles;
-        DELETE FROM filter_presets;
-        DELETE FROM account_snapshots;
-        DELETE FROM game_sessions;
-        DELETE FROM collection_goals;
-        DELETE FROM souvenir_preferences;
-        DELETE FROM hero_preferences;
-        DELETE FROM app_state;
-        DELETE FROM profile_accounts;
-        DELETE FROM profiles;
-        DELETE FROM account_point_transactions;
-        DELETE FROM souvenir_heroes;
-        DELETE FROM souvenirs;
-        DELETE FROM heroes;
-      `)
-      const insertProfile = db.prepare('INSERT INTO profiles (id, name) VALUES (?, ?)')
+      db.prepare(`DELETE FROM activity_history WHERE ${OWNED}`).run(userId)
+      db.prepare(`DELETE FROM ui_preferences WHERE ${OWNED}`).run(userId)
+      db.prepare(`DELETE FROM point_rule_profiles WHERE ${OWNED}`).run(userId)
+      db.prepare(`DELETE FROM filter_presets WHERE ${OWNED}`).run(userId)
+      db.prepare(`DELETE FROM account_snapshots WHERE ${OWNED}`).run(userId)
+      db.prepare(`DELETE FROM game_sessions WHERE ${OWNED}`).run(userId)
+      db.prepare(`DELETE FROM collection_goals WHERE ${OWNED}`).run(userId)
+      db.prepare(`DELETE FROM souvenir_preferences WHERE ${OWNED}`).run(userId)
+      db.prepare(`DELETE FROM hero_preferences WHERE ${OWNED}`).run(userId)
+      db.prepare(`DELETE FROM account_point_transactions WHERE ${OWNED}`).run(userId)
+      db.prepare(`DELETE FROM profile_accounts WHERE ${OWNED}`).run(userId)
+      db.prepare('DELETE FROM user_state WHERE user_id = ?').run(userId)
+      db.prepare('DELETE FROM profiles WHERE user_id = ?').run(userId)
+      db.prepare('DELETE FROM user_souvenirs WHERE user_id = ?').run(userId)
+      db.prepare('DELETE FROM user_heroes WHERE user_id = ?').run(userId)
+
+      const profileOwner = db.prepare('SELECT user_id AS userId FROM profiles WHERE id = ?')
+      const insertProfile = db.prepare('INSERT INTO profiles (id, user_id, name) VALUES (?, ?, ?)')
       for (const raw of source.profiles) {
         const profile = normalizeProfile(raw)
-        insertProfile.run(profile.id, profile.name)
+        if (profileOwner.get(profile.id)) throw new Error(`Profile id "${profile.id}" is already in use.`)
+        insertProfile.run(profile.id, userId, profile.name)
       }
-      db.prepare('INSERT INTO app_state (id, active_profile_id) VALUES (1, ?)').run(source.activeProfileId)
+      db.prepare('INSERT INTO user_state (user_id, active_profile_id) VALUES (?, ?)').run(userId, source.activeProfileId)
       const insertSouvenir = db.prepare(`
-        INSERT INTO souvenirs (id, name, category, description, completed, collected_at, source_data)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT OR IGNORE INTO souvenirs (id, name, category, description, source_data) VALUES (?, ?, ?, ?, ?)
+      `)
+      const insertUserSouvenir = db.prepare(`
+        INSERT INTO user_souvenirs (user_id, souvenir_id, completed, collected_at) VALUES (?, ?, ?, ?)
       `)
       for (const item of source.souvenirs ?? []) {
         insertSouvenir.run(item.id, item.name, item.category ?? '', item.description ?? '',
-          Number(Boolean(item.completed)), item.collectedAt ?? null, JSON.stringify(item.sourceData ?? {}))
+          JSON.stringify(item.sourceData ?? {}))
+        insertUserSouvenir.run(userId, item.id, Number(Boolean(item.completed)), item.collectedAt ?? null)
       }
-      const insertHero = db.prepare('INSERT INTO heroes (id, name, tier, icon_url, unlocked) VALUES (?, ?, ?, ?, ?)')
+      const insertHero = db.prepare('INSERT OR IGNORE INTO heroes (id, name, tier, icon_url) VALUES (?, ?, ?, ?)')
+      const insertUserHero = db.prepare('INSERT INTO user_heroes (user_id, hero_id, unlocked, completed) VALUES (?, ?, ?, ?)')
       for (const hero of source.heroes ?? []) {
-        insertHero.run(hero.id, hero.name, hero.tier ?? '', hero.iconUrl ?? '', Number(Boolean(hero.unlocked)))
+        insertHero.run(hero.id, hero.name, hero.tier ?? '', hero.iconUrl ?? '')
+        insertUserHero.run(userId, hero.id, Number(Boolean(hero.unlocked)), Number(Boolean(hero.completed)))
       }
-      const insertLink = db.prepare('INSERT INTO souvenir_heroes (souvenir_id, hero_id, role) VALUES (?, ?, ?)')
+      const insertLink = db.prepare('INSERT OR IGNORE INTO souvenir_heroes (souvenir_id, hero_id, role) VALUES (?, ?, ?)')
       for (const link of source.souvenirHeroes ?? []) insertLink.run(link.souvenirId, link.heroId, link.role)
+
+      // Transaction ids are reassigned because the table is shared; reversal links follow the new ids.
       const insertTransaction = db.prepare(`
         INSERT INTO account_point_transactions
-          (id, profile_id, created_at, action_type, points_delta, balance_after, description, effect_type, effect_id,
+          (profile_id, created_at, action_type, points_delta, balance_after, description, effect_type, effect_id,
            effect_before, effect_after, reversed, reversible, reversal_of_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
-      for (const transaction of source.pointTransactions ?? []) {
-        insertTransaction.run(transaction.id, transaction.profileId, transaction.createdAt, transaction.actionType,
+      const newTransactionIds = new Map()
+      const transactions = [...(source.pointTransactions ?? [])].sort((a, b) => a.id - b.id)
+      for (const transaction of transactions) {
+        const reversalOfId = transaction.reversalOfId == null ? null : (newTransactionIds.get(transaction.reversalOfId) ?? null)
+        const result = insertTransaction.run(transaction.profileId, transaction.createdAt, transaction.actionType,
           transaction.pointsDelta, transaction.balanceAfter, transaction.description, transaction.effectType,
           transaction.effectId, JSON.stringify(transaction.effectBefore), JSON.stringify(transaction.effectAfter),
-          Number(Boolean(transaction.reversed)), Number(Boolean(transaction.reversible)), transaction.reversalOfId)
+          Number(Boolean(transaction.reversed)), Number(Boolean(transaction.reversible)), reversalOfId)
+        newTransactionIds.set(transaction.id, result.lastInsertRowid)
       }
       const insertProfileAccount = db.prepare(`
         INSERT INTO profile_accounts (
@@ -849,12 +1012,12 @@ export function createFeatureDatabase(db) {
         db.prepare(`
           UPDATE profile_accounts SET level = ?, points = ?, next_upgrade_cost = ?, points_per_win = ?,
             points_per_loss = ?, average_match_minutes = ?
-          WHERE profile_id = (SELECT active_profile_id FROM app_state WHERE id = 1)
+          WHERE profile_id = (SELECT active_profile_id FROM user_state WHERE user_id = ?)
         `).run(integer(account.level, 'account.level', 0, 80), integer(account.points, 'account.points', 0),
           account.nextUpgradeCost === null ? null : integer(account.nextUpgradeCost, 'account.nextUpgradeCost', 0),
           integer(account.pointsPerWin, 'account.pointsPerWin', 0),
           integer(account.pointsPerLoss, 'account.pointsPerLoss', 0),
-          account.averageMatchMinutes)
+          account.averageMatchMinutes, userId)
       }
       const insertPreference = db.prepare(`
         INSERT INTO souvenir_preferences (profile_id, souvenir_id, wishlist, priority, notes, group_name)
@@ -884,10 +1047,12 @@ export function createFeatureDatabase(db) {
         INSERT INTO game_sessions (id, profile_id, started_at, duration_minutes, points_earned, hero_id, result, notes)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `)
+      const insertSessionSouvenir = db.prepare('INSERT INTO game_session_souvenirs (session_id, souvenir_id) VALUES (?, ?)')
       for (const raw of source.gameSessions) {
         const session = normalizeSession(raw)
         insertSession.run(session.id, raw.profileId, session.startedAt, session.durationMinutes,
           session.pointsEarned, session.heroId, session.result, session.notes)
+        for (const souvenirId of session.souvenirIds) insertSessionSouvenir.run(session.id, souvenirId)
       }
       const insertSnapshot = db.prepare(`
         INSERT INTO account_snapshots (id, profile_id, captured_at, level, points, next_upgrade_cost, metadata)
@@ -916,11 +1081,11 @@ export function createFeatureDatabase(db) {
           profile.pointsPerLoss, profile.averageMatchMinutes)
       }
       const insertAudit = db.prepare(`
-        INSERT INTO activity_history (id, profile_id, action, entity_type, entity_id, details, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO activity_history (profile_id, action, entity_type, entity_id, details, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
       `)
       for (const row of source.activityHistory) {
-        insertAudit.run(row.id, row.profileId, row.action, row.entityType, row.entityId,
+        insertAudit.run(row.profileId, row.action, row.entityType, row.entityId,
           jsonText(row.details, 'details'), row.createdAt)
       }
       return { restored: true, profiles: source.profiles.length, souvenirs: (source.souvenirs ?? []).length }
@@ -974,6 +1139,7 @@ export function createFeatureDatabase(db) {
     }
   }
 
+  // Catalog-level import: the shared catalog changes for every user. Completion state is not imported here.
   function importWithResolution(items, resolution) {
     if (!['skip', 'overwrite', 'merge'].includes(resolution)) throw new Error('resolution must be skip, overwrite, or merge.')
     if (!Array.isArray(items) || items.length > MAX_ROWS) throw new Error('Import items are invalid.')
@@ -981,10 +1147,10 @@ export function createFeatureDatabase(db) {
       let created = 0
       let updated = 0
       let skipped = 0
-      const existing = db.prepare('SELECT id, name, category, description, completed, source_data AS sourceData FROM souvenirs WHERE id = ?')
+      const existing = db.prepare('SELECT id, name, category, description, source_data AS sourceData FROM souvenirs WHERE id = ?')
       const upsert = db.prepare(`
-        INSERT INTO souvenirs (id, name, category, description, completed, source_data)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO souvenirs (id, name, category, description, source_data)
+        VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET name = excluded.name, category = excluded.category,
           description = excluded.description, source_data = excluded.source_data, updated_at = CURRENT_TIMESTAMP
       `)
@@ -997,14 +1163,12 @@ export function createFeatureDatabase(db) {
       for (const item of records) {
         const previous = existing.get(item.id)
         if (!previous) {
-          upsert.run(item.id, item.name, item.category, item.description, Number(item.completed),
-            JSON.stringify(item.sourceData ?? {}))
+          upsert.run(item.id, item.name, item.category, item.description, JSON.stringify(item.sourceData ?? {}))
           created += 1
         } else if (resolution === 'skip') {
           skipped += 1
         } else if (resolution === 'overwrite') {
-          upsert.run(item.id, item.name, item.category, item.description, Number(item.completed),
-            JSON.stringify(item.sourceData ?? {}))
+          upsert.run(item.id, item.name, item.category, item.description, JSON.stringify(item.sourceData ?? {}))
           updated += 1
         } else {
           merge.run(item.name, item.name, item.category, item.category, item.description, item.description,
@@ -1022,11 +1186,10 @@ export function createFeatureDatabase(db) {
     return { compacted: true }
   }
 
+  // Clears only this user's completion state.
   function resetCollectionProgress() {
     return db.transaction(() => {
-      db.prepare(`
-        UPDATE souvenirs SET completed = 0, collected_at = NULL, updated_at = CURRENT_TIMESTAMP
-      `).run()
+      db.prepare('DELETE FROM user_souvenirs WHERE user_id = ?').run(userId)
       audit(resolveProfile(), 'reset', 'collection_progress')
       return { reset: true }
     })()
@@ -1049,7 +1212,7 @@ export function createFeatureDatabase(db) {
     listProfiles, createProfile, updateProfile, deleteProfile, setActiveProfile,
     listPreferences, setPreference, listHeroPreferences, setHeroPreference,
     listGoals, saveGoal, updateGoal, deleteGoal,
-    listSessions, saveSession, deleteSession, listSnapshots, saveSnapshot,
+    listSessions, saveSession, updateSession, deleteSession, listSnapshots, saveSnapshot,
     listPresets, savePreset, deletePreset, getPreferences, setPreferences, listHistory,
     listRuleProfiles, saveRuleProfile, deleteRuleProfile,
     backup, restore, validateCatalog, integrityCheck, importWithResolution,

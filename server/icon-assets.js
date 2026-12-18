@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createDatabase } from './db.js'
+import { createDatabase } from './sqlite-node.js'
 import { loadDataDirectory } from './data-loader.js'
 
 const ICON_BASE_URL = 'https://midway-of-madness-wiki.pages.dev/'
@@ -179,7 +179,7 @@ export async function syncIconAssets(projectDirectory, baseUrlString = ICON_BASE
   await writeJsonAtomically(heroesPath, heroesData)
 
   const dataRoot = path.join(projectDirectory, 'data')
-  const database = createDatabase(process.env.DATABASE_PATH || path.join(dataRoot, 'souvenirs.sqlite'))
+  const database = createDatabase(process.env.APP_DATABASE_PATH || path.join(dataRoot, 'app.sqlite'))
   let imported
   try {
     imported = loadDataDirectory(dataDirectory, database)

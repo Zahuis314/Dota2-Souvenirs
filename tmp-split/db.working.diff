@@ -1,0 +1,19 @@
+diff --git a/server/db.js b/server/db.js
+index 10dacfe..5bf3e09 100644
+--- a/server/db.js
++++ b/server/db.js
+@@ -1,4 +1,3 @@
+-import Database from 'better-sqlite3'
+ import { createFeatureDatabase, initializeFeatureSchema } from './features.js'
+ 
+ const MAX_ACCOUNT_LEVEL = 80
+@@ -8,8 +7,7 @@ const INITIAL_UPGRADE_COST = 88
+ const UPGRADE_COST_INCREMENT = 2
+ const HERO_UNLOCK_COST = 100
+ 
+-export function createDatabase(filename) {
+-  const db = new Database(filename)
++export function initializeDatabase(db) {
+   db.pragma('journal_mode = WAL')
+   db.pragma('foreign_keys = ON')
+   db.exec(`

@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { loadDataDirectory } from '../server/data-loader.js'
-import { createDatabase } from '../server/db.js'
+import { createTestUser } from './session.js'
+import { createDatabase } from '../server/sqlite-node.js'
 
 function writeJson(directory, filename, data) {
   writeFileSync(path.join(directory, filename), JSON.stringify(data))
@@ -13,6 +14,7 @@ function writeJson(directory, filename, data) {
 test('data loader upserts souvenirs, heroes, and hero links while preserving completion', (context) => {
   const directory = mkdtempSync(path.join(tmpdir(), 'souvenir-ledger-'))
   const database = createDatabase(':memory:')
+  const { db } = createTestUser(database)
   context.after(() => {
     database.close()
     rmSync(directory, { recursive: true, force: true })
@@ -55,35 +57,37 @@ test('data loader upserts souvenirs, heroes, and hero links while preserving com
     souvenirs: { created: 2, updated: 0 },
     heroes: { created: 1, updated: 0 },
   })
-  assert.deepEqual(database.listHeroes(), [{
+  assert.deepEqual(db.listHeroes(), [{
     ...hero,
     iconUrl: 'https://example.test/heroes/arc_warden.png',
     unlocked: false,
+    completed: false,
   }])
-  assert.equal(database.get('sample_one').iconUrl, 'https://example.test/items/sample_one.png')
-  assert.equal(database.get('sample_one').primaryCategory, 'Attack')
-  assert.deepEqual(database.get('sample_one').heroes, [
+  assert.equal(db.get('sample_one').iconUrl, 'https://example.test/items/sample_one.png')
+  assert.equal(db.get('sample_one').primaryCategory, 'Attack')
+  assert.deepEqual(db.get('sample_one').heroes, [
     { id: 'arc_warden', name: 'Arc Warden', tier: 'starter', role: 'main', unlocked: false },
   ])
-  assert.deepEqual(database.get('sample_two').heroes, [
+  assert.deepEqual(db.get('sample_two').heroes, [
     { id: 'arc_warden', name: 'Arc Warden', tier: 'starter', role: 'flex', unlocked: false },
   ])
-  assert.equal(database.get('sample_one').summary, 'A short note.')
-  assert.equal(database.get('sample_one').cooldown, 1.2)
-  database.setCompletion('sample_one', true)
+  assert.equal(db.get('sample_one').summary, 'A short note.')
+  assert.equal(db.get('sample_one').cooldown, 1.2)
+  db.setCompletion('sample_one', true)
 
   firstItem.name = 'Updated Sample One'
   writeJson(directory, 'p1.json', { heroes: [hero], items: [firstItem] })
   const updated = loadDataDirectory(directory, database)
   assert.deepEqual(updated.souvenirs, { created: 0, updated: 2 })
   assert.deepEqual(updated.heroes, { created: 0, updated: 1 })
-  assert.equal(database.get('sample_one').name, 'Updated Sample One')
-  assert.equal(database.get('sample_one').completed, true)
+  assert.equal(db.get('sample_one').name, 'Updated Sample One')
+  assert.equal(db.get('sample_one').completed, true)
 })
 
 test('data loader imports v2 souvenirs with detailed hero icons and preserves completion', (context) => {
   const directory = mkdtempSync(path.join(tmpdir(), 'souvenir-ledger-v2-'))
   const database = createDatabase(':memory:')
+  const { db } = createTestUser(database)
   context.after(() => {
     database.close()
     rmSync(directory, { recursive: true, force: true })
@@ -119,27 +123,29 @@ test('data loader imports v2 souvenirs with detailed hero icons and preserves co
     souvenirs: { created: 1, updated: 0 },
     heroes: { created: 1, updated: 0 },
   })
-  assert.equal(database.get('sample_v2').primaryCategory, 'Control')
-  assert.equal(database.get('sample_v2').iconUrl, 'https://example.test/items/sample_v2.png')
-  assert.deepEqual(database.get('sample_v2').heroes, [
+  assert.equal(db.get('sample_v2').primaryCategory, 'Control')
+  assert.equal(db.get('sample_v2').iconUrl, 'https://example.test/items/sample_v2.png')
+  assert.deepEqual(db.get('sample_v2').heroes, [
     { id: 'arc_warden', name: 'Arc Warden', tier: 'cog_100', role: 'main', unlocked: false },
   ])
-  assert.deepEqual(database.listHeroes(), [{
+  assert.deepEqual(db.listHeroes(), [{
     id: 'arc_warden',
     name: 'Arc Warden',
     tier: 'cog_100',
     iconUrl: 'https://example.test/heroes/arc_warden.png',
     unlocked: false,
+    completed: false,
   }])
 
-  database.setCompletion('sample_v2', true)
+  db.setCompletion('sample_v2', true)
   loadDataDirectory(directory, database)
-  assert.equal(database.get('sample_v2').completed, true)
+  assert.equal(db.get('sample_v2').completed, true)
 })
 
 test('data loader rejects invalid hero references before importing rows', (context) => {
   const directory = mkdtempSync(path.join(tmpdir(), 'souvenir-ledger-'))
   const database = createDatabase(':memory:')
+  const { db } = createTestUser(database)
   context.after(() => {
     database.close()
     rmSync(directory, { recursive: true, force: true })
@@ -154,6 +160,6 @@ test('data loader rejects invalid hero references before importing rows', (conte
     }],
   })
   assert.throws(() => loadDataDirectory(directory, database), /unknown hero "missing_hero"/)
-  assert.equal(database.list().length, 0)
-  assert.equal(database.listHeroes().length, 0)
+  assert.equal(db.list().length, 0)
+  assert.equal(db.listHeroes().length, 0)
 })

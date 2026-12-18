@@ -6,57 +6,11 @@ import path from 'node:path'
 import test from 'node:test'
 import Database from 'better-sqlite3'
 import { createSessionApi } from './session.js'
-import { createDatabase } from '../server/db.js'
-
-test('database startup backfills missing completion times and history', (context) => {
-  const directory = mkdtempSync(path.join(tmpdir(), 'souvenir-completion-history-'))
-  const filename = path.join(directory, 'souvenirs.sqlite')
-  let database
-  context.after(() => {
-    database?.close()
-    rmSync(directory, { recursive: true, force: true })
-  })
-
-  database = createDatabase(filename)
-  database.upsert([
-    { id: 'known-date', name: 'Known date', category: 'Test', description: '', completed: false, sourceData: {} },
-    { id: 'missing-later', name: 'Missing later', category: 'Test', description: '', completed: false, sourceData: {} },
-    { id: 'missing-earlier', name: 'Missing earlier', category: 'Test', description: '', completed: false, sourceData: {} },
-  ])
-  for (const id of ['known-date', 'missing-later', 'missing-earlier']) {
-    database.setCompletion(id, true)
-  }
-  database.close()
-
-  const legacyDatabase = new Database(filename)
-  legacyDatabase.prepare(`
-    UPDATE souvenirs SET collected_at = ?, updated_at = ? WHERE id = ?
-  `).run('2024-01-15T12:00:00Z', '2024-01-15 12:00:00', 'known-date')
-  legacyDatabase.prepare(`
-    UPDATE souvenirs SET collected_at = NULL, updated_at = ? WHERE id = ?
-  `).run('2025-02-01 12:00:00', 'missing-later')
-  legacyDatabase.prepare(`
-    UPDATE souvenirs SET collected_at = NULL, updated_at = ? WHERE id = ?
-  `).run('2023-12-01 12:00:00', 'missing-earlier')
-  legacyDatabase.prepare(`
-    DELETE FROM activity_history WHERE entity_type = 'souvenir_completion'
-  `).run()
-  legacyDatabase.close()
-
-  database = createDatabase(filename)
-
-  const collectedAtById = new Map(database.list().map((item) => [item.id, item.collectedAt]))
-  assert.equal(collectedAtById.get('missing-later'), '2024-01-15T12:00:00Z')
-  assert.equal(collectedAtById.get('missing-earlier'), '2023-12-01 12:00:00')
-  const history = database.listHistory().filter((entry) => entry.entityType === 'souvenir_completion')
-  assert.equal(history.length, 3)
-  assert.equal(history.find((entry) => entry.entityId === 'missing-later')?.createdAt, '2024-01-15T12:00:00Z')
-  assert.equal(history.find((entry) => entry.entityId === 'missing-earlier')?.createdAt, '2023-12-01 12:00:00')
-})
+import { createDatabase } from '../server/sqlite-node.js'
 
 test('import, completion save, export, and updates persist in SQLite', async (context) => {
   const database = createDatabase(':memory:')
-  const { app, sessionFetch } = createSessionApi(database)
+  const { app, sessionFetch, db } = createSessionApi(database)
   const server = app.listen(0)
   context.after(() => {
     server.close()
@@ -141,7 +95,7 @@ test('import, completion save, export, and updates persist in SQLite', async (co
 
 test('completion endpoint validates input and reports missing entries', async (context) => {
   const database = createDatabase(':memory:')
-  const { app, sessionFetch } = createSessionApi(database)
+  const { app, sessionFetch, db } = createSessionApi(database)
   const server = app.listen(0)
   context.after(() => {
     server.close()
@@ -190,7 +144,7 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
     sourceData: { mainHeroes: ['arc_warden'], flexHeroes: [] },
   }
   database.loadCatalog([item], [hero, secondHero])
-  const { app, sessionFetch } = createSessionApi(database)
+  const { app, sessionFetch, db } = createSessionApi(database)
   const server = app.listen(0)
   context.after(() => {
     server.close()
@@ -217,7 +171,7 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
     }),
   })
   assert.equal(partialBatch.status, 404)
-  assert.equal(database.listHeroes()[0].unlocked, false)
+  assert.equal(db.listHeroes()[0].unlocked, false)
 
   const batchResponse = await sessionFetch(`${baseUrl}/api/heroes/unlocked`, {
     method: 'PUT',
@@ -230,7 +184,7 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
     }),
   })
   assert.equal(batchResponse.status, 409)
-  assert.deepEqual(database.listHeroes().map((entry) => entry.unlocked), [false, false])
+  assert.deepEqual(db.listHeroes().map((entry) => entry.unlocked), [false, false])
   assert.deepEqual(await batchResponse.json(), {
     error: 'Not enough points to unlock the selected heroes.',
     requiredPoints: 200,
@@ -269,12 +223,12 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
   })
   assert.equal(unlockResponse.status, 200)
   assert.equal((await unlockResponse.json()).hero.unlocked, true)
-  assert.equal(database.getAccount().points, 0)
+  assert.equal(db.getAccount().points, 0)
   const unlockedSouvenir = await sessionFetch(`${baseUrl}/api/souvenirs`).then((response) => response.json())
   assert.equal(unlockedSouvenir[0].heroes[0].unlocked, true)
 
   database.loadCatalog([item], [hero])
-  assert.equal(database.listHeroes()[0].unlocked, true)
+  assert.equal(db.listHeroes()[0].unlocked, true)
 
   const lockResponse = await sessionFetch(`${baseUrl}/api/heroes/arc_warden/unlocked`, {
     method: 'PUT',
@@ -283,7 +237,7 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
   })
   assert.equal(lockResponse.status, 200)
   assert.equal((await lockResponse.json()).hero.unlocked, false)
-  assert.equal(database.getAccount().points, 0)
+  assert.equal(db.getAccount().points, 0)
 
   const invalidResponse = await sessionFetch(`${baseUrl}/api/heroes/arc_warden/unlocked`, {
     method: 'PUT',
@@ -301,7 +255,7 @@ test('hero unlock state persists and is reflected by linked souvenirs', async (c
 
 test('account points fund upgrades with rising costs and enforce the level cap', async (context) => {
   const database = createDatabase(':memory:')
-  const { app, sessionFetch } = createSessionApi(database)
+  const { app, sessionFetch, db } = createSessionApi(database)
   const server = app.listen(0)
   context.after(() => {
     server.close()
@@ -393,7 +347,7 @@ test('account points fund upgrades with rising costs and enforce the level cap',
 
 test('account settings and game reward assumptions can be saved', async (context) => {
   const database = createDatabase(':memory:')
-  const { app, sessionFetch } = createSessionApi(database)
+  const { app, sessionFetch, db } = createSessionApi(database)
   const server = app.listen(0)
   context.after(() => {
     server.close()
@@ -469,7 +423,7 @@ test('account settings and game reward assumptions can be saved', async (context
 
 test('point history records changes and reverses account effects atomically', async (context) => {
   const database = createDatabase(':memory:')
-  const { app, sessionFetch } = createSessionApi(database)
+  const { app, sessionFetch, db } = createSessionApi(database)
   const server = app.listen(0)
   context.after(() => {
     server.close()
@@ -562,7 +516,7 @@ test('point history records changes and reverses account effects atomically', as
     method: 'POST',
   })
   assert.equal(reverseUnlock.status, 200)
-  assert.equal(database.listHeroes()[0].unlocked, false)
+  assert.equal(db.listHeroes()[0].unlocked, false)
   assert.equal((await reverseUnlock.json()).account.points, 101)
 
   const alreadyReversed = await sessionFetch(`${baseUrl}/api/account/transactions/${unlockTransaction.id}/reverse`, {
